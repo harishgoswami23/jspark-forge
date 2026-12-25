@@ -11,6 +11,8 @@ const fsx = require('./fsx');
 const G = require('./graph');
 const graphRun = require('./graph-run');
 const plan = require('./make-plan');
+const team = require('./team');
+const makeTeam = require('./make-team');
 const worktree = require('./worktree');
 const app = require('./app-step');
 const board = require('./board');
@@ -86,7 +88,8 @@ function makeRepo(dir) {
   return '';
 }
 
-function start(dir, idea, sid, { open = openInBrowser, forgeJs = FORGE_JS } = {}) {
+function start(dir, idea, sid, { open = openInBrowser, forgeJs = FORGE_JS, team: mode = 'full' } = {}) {
+  if (!team.MODES.includes(mode)) return 'The team is full or lean. Example: make start --team lean <idea>\n';
   const said = String(idea || '').trim();
   if (!said) return `Say what to make: ${cmd('make start <idea>', forgeJs)}\n`;
   const inGit = !!paths.gitDirOf(dir);
@@ -94,8 +97,8 @@ function start(dir, idea, sid, { open = openInBrowser, forgeJs = FORGE_JS } = {}
   if (paths.isGuest(dir)) return REVIEWED;
   const name = plan.slug(said, takenNames(dir));
   const planGraph = `${name}-plan`;
-  const check = cmd(`make check ${name}`, forgeJs);
-  if (!G.isSimple(check)) {
+  // The longest command a graph of this run has; the graph files say {forge}, which is written out when they run.
+  if (!G.isSimple(cmd(`make check-findings ${name} code performance`, forgeJs))) {
     return 'Make cannot start: the JSPARK Forge plugin folder path is too long for a check command, or holds a character one cannot have.\n' +
       'Install the plugin in a shorter, plain path, then start again.\n';
   }
@@ -142,17 +145,18 @@ function start(dir, idea, sid, { open = openInBrowser, forgeJs = FORGE_JS } = {}
   if (!branched.ok) return `git could not create branch ${runBranch}: ${branched.err}\nPut that right, then start again.\n`;
 
   fsx.writeAtomic(forgeFile(dir, 'make', name, 'idea.md'), `${said}\n`);
-  for (const [file, text] of Object.entries(plan.briefs(name, said))) {
-    if (file === `${planGraph}.md`) fsx.writeAtomic(forgeFile(dir, 'briefs', file), text);
-  }
-  fsx.writeAtomic(forgeFile(dir, 'graphs', `${planGraph}.md`), plan.planGraph(name, check));
+  for (const [file, text] of Object.entries(plan.briefs(name, said, { mode }))) fsx.writeAtomic(forgeFile(dir, 'briefs', file), text);
+  fsx.writeAtomic(forgeFile(dir, 'graphs', `${planGraph}.md`), plan.planGraph(name, `{forge} make check ${name}`, { mode }));
+  const who = team.resolve(null, mode);
   save(dir, { name, idea: said, runBranch, startBranch, planGraph, buildGraph: null, state: 'planning', startedAt: Date.now(),
-    endedAt: null, app: null, shots: [], assumptions: [], openFindings: [], verdict: '', closed: false });
+    endedAt: null, app: null, shots: [], assumptions: [], openFindings: [], verdict: '', closed: false,
+    team: who, findings: null });
   const begun = startGraph(dir, planGraph, sid, forgeJs);
   const file = board.write(dir);
   if (file) { try { open(file); } catch { /* the path is printed */ } }
   return `Make run ${name} started on branch ${runBranch} (from ${startBranch}). The idea is saved in .jspark-forge/make/${name}/idea.md.\n` +
-    `${madeRepo ? 'Made a git repository and a first commit here.\n' : ''}${begun.text}` +
+    `${madeRepo ? 'Made a git repository and a first commit here.\n' : ''}` +
+    `Team: ${mode === 'lean' ? 'lean (the reviewer and security only)' : `full (${who.stages.plan.length} experts read the plan before anything is built)`}.\n${begun.text}` +
     `${file ? `Board: ${slashed(file)}\n` : ''}${begun.next}`;
 }
 
@@ -183,7 +187,24 @@ function check(dir, name) {
   return { text: `The tracks file is valid: ${tracks.tracks.length} track${tracks.tracks.length === 1 ? '' : 's'}.\n`, code: 0 };
 }
 
+// The check step after an expert: is its findings file in order, by the team on record.
+function checkFindings(dir, name, stage, expert) {
+  const rec = load(dir, name);
+  if (!rec) return { text: noRun(name), code: 1 };
+  return makeTeam.checkFindings(dir, name, stage, expert, { mode: modeOf(rec) });
+}
+
 // ---------- graph ----------
+// A record from before the team counts as the whole team.
+const modeOf = rec => (rec.team && rec.team.mode) || 'full';
+const members = (who, stages) => [...new Set(stages.flatMap(s => who.stages[s] || []))];
+
+// Who works on the code and on what was built, and who of them does not, with the reason.
+function teamLines(who) {
+  const off = [...new Set(who.off.filter(o => o.stage !== 'plan').map(o => `${o.expert} (${oneLine(o.why)})`))];
+  return `Team: ${members(who, ['code', 'live']).join(', ')}.\n${off.length ? `Not on this run: ${off.join('; ')}.\n` : ''}`;
+}
+
 const wasStopped = rec => `Make run ${rec.name} was stopped, so nothing changed. Start a new one: ${cmd('make start <idea>')}\n`;
 
 function graph(dir, name, sid) {
@@ -209,12 +230,13 @@ function graph(dir, name, sid) {
     .map(f => `.jspark-forge/make/${name}/${f} is missing: the planner writes it.`);
   if (problems.length || missing.length) return `The plan cannot be built yet, so nothing changed:\n${problems.concat(missing).join('\n')}\n`;
 
-  // The plan brief is already there: it was written for the planner at the start.
-  const briefs = Object.entries(plan.briefs(name, rec.idea, tracks)).filter(([f]) => f !== `${planName}.md`);
+  // The plan brief and those of the plan stage are already there, written at the start; they are committed with these.
+  const mode = modeOf(rec);
+  const briefs = Object.entries(plan.briefs(name, rec.idea, { tracks, mode }));
   for (const [file, text] of briefs) fsx.writeAtomic(forgeFile(dir, 'briefs', file), text);
-  fsx.writeAtomic(forgeFile(dir, 'graphs', `${build}.md`), plan.buildGraph(name, tracks));
+  fsx.writeAtomic(forgeFile(dir, 'graphs', `${build}.md`), plan.buildGraph(name, tracks, { mode }));
   const files = ['spec.md', 'plan.md', 'tracks.json'].map(f => forgeFile(dir, 'make', name, f))
-    .concat([`${planName}.md`, ...briefs.map(([f]) => f), ...tracks.tracks.map(t => `${name}-${t.id}.md`)].map(f => forgeFile(dir, 'briefs', f)))
+    .concat([...Object.keys(plan.briefs(name, rec.idea, { mode })), ...briefs.map(([f]) => f), ...tracks.tracks.map(t => `${name}-${t.id}.md`)].map(f => forgeFile(dir, 'briefs', f)))
     .concat(forgeFile(dir, 'graphs', `${build}.md`))
     .map(f => slashed(path.relative(dir, f)));
   const failed = r => `The plan files could not be committed: ${r.err}\nPut that right, then run make graph again.\n`;
@@ -224,20 +246,20 @@ function graph(dir, name, sid) {
     const done = git(dir, 'commit', '-q', '-m', `Plan for ${name}: spec, plan, tracks, briefs and graphs`, '--', ...files);
     if (!done.ok) return failed(done);
   }
-  Object.assign(rec, { buildGraph: build, assumptions: tracks.assumptions.map(oneLine).filter(Boolean), state: 'building' });
+  Object.assign(rec, { buildGraph: build, assumptions: tracks.assumptions.map(oneLine).filter(Boolean), state: 'building',
+    team: team.resolve(tracks, mode) });
   save(dir, rec);
   const begun = startGraph(dir, build, sid);
   board.write(dir);
-  return `Wrote build graph ${build} from the tracks file and committed the plan files on ${rec.runBranch}.\n${begun.text}${begun.next}`;
+  return `Wrote build graph ${build} from the tracks file and committed the plan files on ${rec.runBranch}.\n${teamLines(rec.team)}${begun.text}${begun.next}`;
 }
 
 // ---------- the app of a run ----------
+// What the last app step with an address started: a later one replaces the app of an earlier one.
+const lastApp = s => ((s && s.graph && s.graph.steps) || []).filter(x => x.kind === 'app')
+  .map(x => s.steps[x.id] && s.steps[x.id].app).filter(a => a && a.url).pop() || null;
 // Where its app step (or, after that, the record) says it is.
-function appOf(dir, rec) {
-  const s = graphState(dir, rec.buildGraph);
-  const found = s && Object.values(s.steps || {}).map(st => st.app).find(a => a && a.url);
-  return found || rec.app || null;
-}
+const appOf = (dir, rec) => lastApp(graphState(dir, rec.buildGraph)) || rec.app || null;
 // A live process number is not enough: it is used again, so only the process the record means counts (app.owns).
 const live = a => app.owns(a);
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -252,24 +274,16 @@ function status(dir, name) {
   const rec = load(dir, name);
   if (!rec) return noRun(name);
   const a = appOf(dir, rec);
+  const who = rec.team || makeTeam.teamOf(dir, name, 'full');
   const board_ = path.join(paths.forgeDir(dir), 'board.html');
   return `Make run ${name}: ${rec.state}. Idea: ${oneLine(rec.idea)}\nBranch ${rec.runBranch} (from ${rec.startBranch}).\n` +
+    `Team: ${who.mode} (${members(who, Object.keys(team.STAGES)).join(', ')}).\n` +
     `${a ? `App: ${live(a) ? `running at ${a.url} (process ${a.pid})` : `not running now (it was started at ${a.url})`}.\n` : ''}` +
     `${fs.existsSync(board_) ? `Board: ${slashed(board_)}\n` : ''}` +
     `${[rec.planGraph, rec.buildGraph].filter(Boolean).map(n => graphRun.status(dir, n)).join('')}`;
 }
 
 // ---------- finish ----------
-function openFindings(dir, out) {
-  if (!out.open_findings_path) return [];
-  const text = readText(path.resolve(dir, String(out.open_findings_path)));
-  if (text === null) return [`The list of open findings could not be read (${oneLine(out.open_findings_path)}).`];
-  const found = text.split(/\r?\n/).map(l => l.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim()).filter(Boolean);
-  if (!found.length && Number(out.open_findings) > 0) {
-    return [`The second review reported ${Number(out.open_findings)} open findings, but ${oneLine(out.open_findings_path)} lists none.`];
-  }
-  return found;
-}
 
 // Minutes and tokens of every step of both graphs, earlier fix rounds included.
 function cost(graphs) {
@@ -283,7 +297,7 @@ function cost(graphs) {
 const md = v => { const s = oneLine(v); return /[`@<\[\]!#&]|:\/\/|www\./i.test(s) ? `\`${s.replace(/`/g, "'")}\`` : s; };
 const items = (title, list, none) => (list.length ? `${title}:\n${list.map(x => `- ${x}`).join('\n')}` : `${title}: ${none}`);
 
-function summaryText(rec, a, { noApp, shotNote, skipped, changes, total }) {
+function summaryText(rec, a, { noApp, shotNote, skipped, changes, total, sections }) {
   const elapsed = Math.round((rec.endedAt - rec.startedAt) / 6000) / 10;
   const tokens = total.tokens >= 1000 ? `${Math.round(total.tokens / 1000)}k` : total.tokens;
   const where = a ? `${live(a) ? `running at ${a.url} (process ${a.pid}); it holds its port until make stop ${rec.name}`
@@ -299,7 +313,7 @@ function summaryText(rec, a, { noApp, shotNote, skipped, changes, total }) {
     shots,
     items('Assumptions', rec.assumptions.map(md), 'none written down'),
     `Review verdict: ${md(rec.verdict) || 'none given'}`,
-    items('Open findings', rec.openFindings.map(md), 'none'),
+    ...sections,
     items('Steps skipped or passed without a person', skipped.map(md), 'none'),
     `Time and tokens: ${total.minutes} min in steps, ${elapsed} min from start to end; ${tokens} tokens counted`,
     'Board: .jspark-forge/board.html',
@@ -330,15 +344,13 @@ function finish(dir, name) {
   if (!build.finished) return `Make run ${name} is not finished, so nothing changed. Still open:\n${graphRun.status(dir, rec.buildGraph)}`;
 
   const graphs = [graphState(dir, rec.planGraph), build].filter(Boolean);
-  const outputs = id => (build.steps[id] && build.steps[id].outputs) || {};
-  const appStep = build.graph.steps.find(x => x.id === 'app');
-  const a = appStep && appStep.kind === 'app' ? (build.steps.app.app || null) : null;
+  const a = lastApp(build);
   const skipped = graphs.flatMap(s => Object.entries(s.steps).filter(([, st]) => st.note).map(([id, st]) => `${id}: ${oneLine(st.note)}`));
-  rec.openFindings = openFindings(dir, outputs('review-2'));
-  rec.verdict = oneLine(outputs('review').verdict || '');
+  const end = makeTeam.closing(dir, name, rec, { md });
+  Object.assign(rec, { openFindings: end.openFindings, verdict: end.verdict, findings: end.findings });
   rec.app = a ? { url: a.url, pid: a.pid, port: a.port, at: a.at, log: a.log } : null;
   rec.shots = a && Array.isArray(a.shots) ? a.shots : [];
-  rec.state = rec.openFindings.length ? 'done with open findings' : 'done';
+  rec.state = end.state;
   rec.endedAt = rec.endedAt || Date.now();
   const text = summaryText(rec, a, {
     noApp: 'no app to start: the plan names no start command; the tests passed',
@@ -346,6 +358,7 @@ function finish(dir, name) {
     skipped,
     changes: board.changes(graphs),
     total: cost(graphs),
+    sections: end.sections,
   });
   fsx.writeAtomic(forgeFile(dir, 'make', name, 'summary.md'), text);
   save(dir, rec);
@@ -405,4 +418,4 @@ function running(dir) {
     .map(([n, a]) => `The app of make run ${n} is still running at ${a.url} (process ${a.pid}). Stop it: ${cmd(`make stop ${n}`)}`);
 }
 
-module.exports = { start, check, graph, status, finish, stop, running, md };
+module.exports = { start, check, checkFindings, graph, status, finish, stop, running, md };

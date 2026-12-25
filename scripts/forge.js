@@ -1097,25 +1097,31 @@ function cliLaunch(args) {
   process.stdout.write(launch.run(dir, args || []));
 }
 
-// `forge.js make start <idea…> | check|graph|status|finish|stop <name>` (make design, section 7). `start` also works in a
-// folder JSPARK Forge has not seen yet. `check` is the plan graph's gate: it exits 1 while the tracks file has a problem.
+// `forge.js make start [--team full|lean] <idea…> | check|graph|status|finish|stop <name> | check-findings <name> <stage>
+// <expert>` (make design, section 7; expert team plan). `start` also works in a folder JSPARK Forge has not seen yet.
+// `check` and `check-findings` are gates: they exit 1 while the tracks file or a findings file has a problem.
 function cliMake(args) {
-  const [sub, name] = args || [];
-  if (!['start', 'check', 'graph', 'status', 'finish', 'stop'].includes(sub) || (!name && !['start', 'status'].includes(sub))) {
-    process.stdout.write('Usage: forge.js make start|check|graph|status|finish|stop <name> (start takes the idea; status with no name lists every run)\n');
+  const [sub, name, stage, expert] = args || [];
+  if (!['start', 'check', 'check-findings', 'graph', 'status', 'finish', 'stop'].includes(sub) || (!name && !['start', 'status'].includes(sub))) {
+    process.stdout.write('Usage: forge.js make start|check|check-findings|graph|status|finish|stop <name> (start takes [--team full|lean] and the idea; ' +
+      'check-findings takes <name> <stage> <expert>; status with no name lists every run)\n');
     return;
   }
   const make = require('./lib/make');
   const sid = process.env.CLAUDE_CODE_SESSION_ID || 'manual';
   const dir = cliProject() || (sub === 'start' ? process.cwd() : null);
   if (!dir) { process.stdout.write(NOT_SET_UP); return; }
-  if (sub === 'check') {
-    const r = make.check(dir, name);
+  if (sub === 'check' || sub === 'check-findings') {
+    const r = sub === 'check' ? make.check(dir, name) : make.checkFindings(dir, name, stage, expert);
     process.stdout.write(r.text);
     process.exitCode = r.code;
     return;
   }
-  process.stdout.write(sub === 'start' ? make.start(dir, args.slice(1).join(' '), sid) : make[sub](dir, name, sid));
+  if (sub !== 'start') { process.stdout.write(make[sub](dir, name, sid)); return; }
+  // Only before the idea, so an idea may say "--team" itself. A value that is missing or unknown is refused by start.
+  const asked = /^--team(=|$)/.test(name || '');
+  const idea = args.slice(asked ? 3 : 1).join(' ');
+  process.stdout.write(make.start(dir, idea, sid, asked ? { team: (name === '--team' && stage) || '' } : {}));
 }
 
 const CLI = { make: cliMake, schema: cliSchema, lint: cliLint, save: cliSave, show: cliShow, where: cliWhere, waiting: cliWaiting, doctor: cliDoctor, status: cliStatus, usage: cliUsage, decide: cliDecide,
