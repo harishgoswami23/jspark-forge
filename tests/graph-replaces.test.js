@@ -92,7 +92,8 @@ test('{forge}: a plugin update in the middle of a run: the gate is handed out an
     p.update();
     const hand = p.as(dir, 'v2', 'next', 'g');
     if (!handedBefore) assert.ok(hand.includes(`\n  node "${p.at('v2')}" graph status\n`), hand);
-    else assert.ok(hand.includes(`node "${p.at('v2')}" graph status`), hand);
+    // Handed out before: the line only reminds, and cuts a long command short, so the old folder must be gone from it.
+    else assert.ok(!hand.includes(p.at('v1')) && hand.includes('/v2/scripts/forge.js'), hand);
     const out = p.as(dir, 'v2', 'gate', 'g', 'check');
     assert.match(out, /Step check \(gate\) passed/);
     assert.ok(out.includes(`running: node "${p.at('v2')}" graph status\n`), out);

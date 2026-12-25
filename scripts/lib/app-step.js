@@ -35,6 +35,9 @@ function ended(pid) {
 
 // When the process started (ms), or null when that cannot be read. It starts a program (PowerShell on Windows, ps
 // elsewhere), so it is for the few places that claim an app is running or stop it, never for a hot path.
+// PowerShell can take longer than 6 s to start on a busy machine (seen on CI): a wrong "not this app" leaves an app
+// running, so the wait is generous.
+const START_ASK_MS = 20000;
 function startedAt(pid) {
   const win = process.platform === 'win32';
   // The full path on Windows: a bare name would be looked for in the project folder first.
@@ -42,7 +45,7 @@ function startedAt(pid) {
   const args = win ? ['-NoProfile', '-NonInteractive', '-Command',
     `[int64]((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds`]
     : ['-o', 'lstart=', '-p', String(pid)];
-  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 6000, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
+  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: START_ASK_MS, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
   const said = String(r.stdout || '').trim();
   const ms = r.status === 0 && said ? (win ? Number(said) : Date.parse(said)) : NaN;
   return Number.isFinite(ms) ? ms : null;
