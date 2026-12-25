@@ -383,6 +383,10 @@ const handlers = {
       if (grs.length === 1) rc.context = `${rc.context}\n\nJSPARK Forge: ${grs[0].text} Show it to the user and wait before continuing it (node "${fj}" graph next ${grs[0].name}).`;
       else if (grs.length > 1) rc.context = `${rc.context}\n\nJSPARK Forge: ${grs.length} build graphs are open. ${grs.map(g => g.text).join(' ')} Show every one of them to the user and wait before continuing any (node "${fj}" graph next <name>; all of them: node "${fj}" graph status).`;
     } catch { /* never break a session start */ }
+    try { // make: an app left running by an earlier run keeps its port, so say how to stop it
+      const apps = require('./lib/make').running(dir);
+      if (apps.length) rc.context = `${rc.context}\n\nJSPARK Forge: ${apps.join('\nJSPARK Forge: ')}`;
+    } catch { /* never break a session start */ }
     try {
       const ml = mapLayer.sessionLine(dir);
       if (ml) rc.context = `${rc.context}\n\n${ml}`;
@@ -1093,7 +1097,28 @@ function cliLaunch(args) {
   process.stdout.write(launch.run(dir, args || []));
 }
 
-const CLI = { schema: cliSchema, lint: cliLint, save: cliSave, show: cliShow, where: cliWhere, waiting: cliWaiting, doctor: cliDoctor, status: cliStatus, usage: cliUsage, decide: cliDecide,
+// `forge.js make start <idea…> | check|graph|status|finish|stop <name>` (make design, section 7). `start` also works in a
+// folder JSPARK Forge has not seen yet. `check` is the plan graph's gate: it exits 1 while the tracks file has a problem.
+function cliMake(args) {
+  const [sub, name] = args || [];
+  if (!['start', 'check', 'graph', 'status', 'finish', 'stop'].includes(sub) || (!name && !['start', 'status'].includes(sub))) {
+    process.stdout.write('Usage: forge.js make start|check|graph|status|finish|stop <name> (start takes the idea; status with no name lists every run)\n');
+    return;
+  }
+  const make = require('./lib/make');
+  const sid = process.env.CLAUDE_CODE_SESSION_ID || 'manual';
+  const dir = cliProject() || (sub === 'start' ? process.cwd() : null);
+  if (!dir) { process.stdout.write(NOT_SET_UP); return; }
+  if (sub === 'check') {
+    const r = make.check(dir, name);
+    process.stdout.write(r.text);
+    process.exitCode = r.code;
+    return;
+  }
+  process.stdout.write(sub === 'start' ? make.start(dir, args.slice(1).join(' '), sid) : make[sub](dir, name, sid));
+}
+
+const CLI = { make: cliMake, schema: cliSchema, lint: cliLint, save: cliSave, show: cliShow, where: cliWhere, waiting: cliWaiting, doctor: cliDoctor, status: cliStatus, usage: cliUsage, decide: cliDecide,
   decisions: cliMemory('list'), check: cliMemory('check'), map: cliMap, launch: cliLaunch, graph: cliGraph };
 if (CLI[event]) {
   try { CLI[event](process.argv.slice(3)); } catch (e) { process.stdout.write(`JSPARK Forge could not ${event}: ${e.message}\n`); }

@@ -13,7 +13,8 @@ stop.
 1. Start. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" make start <idea>` with the idea in single quotes, so the
    shell changes nothing in it (write a `'` inside the idea as `'\''`). It saves the idea to
    `.jspark-forge/make/<name>/idea.md`, which the planner reads, and prints `<name>`, the path of the board and the
-   next command. It also starts the plan graph: do not run `graph start` yourself.
+   next command. It also starts the plan graph: do not run `graph start` yourself (the one exception is approvals on,
+   below).
    - If it refuses because of uncommitted changes, commit them with a plain message and start again, without asking.
      One exception: if a listed file holds a secret (a password, a key, an `.env` file), do not commit it; tell the
      user which file and stop.
@@ -67,7 +68,8 @@ the step out again in the same working copy); to see where things stand,
 
 Approvals. With approvals off (the default), never ask the user anything during a run. Only where a rules.md says
 `- approvals: on` does `make start`, and then `make graph`, end by asking for `TRUST GRAPH <graph>`: show the commands
-it lists and stop, by design. Only the user types that. Then run `graph next`.
+it lists and stop, by design. Only the user types that. Then run the `graph start <graph>` command that make printed
+(the graph was not started while it waited), and after it `graph next`.
 
 What is enforced and what is only asked for. Say it this way if the user asks, and never promise more.
 - Enforced: the run's branch only moves forward to a builder's commit (fast-forward only; JSPARK Forge rebases when the
