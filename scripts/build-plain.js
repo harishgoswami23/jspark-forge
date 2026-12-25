@@ -27,14 +27,16 @@ function build(root) {
     '',
     require('./lib/setup').GUEST_DATA_LINE,
     '',
-    '## Commands to stop and ask about',
+    '## Dangerous commands',
     '',
-    'Before you run any of these, stop and ask the user to confirm in words. Never run them on your own.',
+    'Never run these, and do not ask for them either; use the safer way and carry on:',
     '');
   const list = JSON.parse(read(root, 'rules', 'default-blocklist.json'));
-  for (const [id, e] of Object.entries(list)) {
-    out.push(`- ${id}: ${e.plain}${e.hardPlain ? `. Worse: ${e.hardPlain}` : ''}`);
-  }
+  const NEVER = ['git-force-push-main', 'rm-rf-outside', 'db-write', 'forge-state', 'readonly-source'];
+  const line = ([id, e]) => `- ${id}: ${e.plain}${e.hardPlain ? `. Worse: ${e.hardPlain}` : ''}`;
+  out.push(...Object.entries(list).filter(([id]) => NEVER.includes(id)).map(line));
+  out.push('', 'Run these only when the task needs them, and say in your summary that you did:', '');
+  out.push(...Object.entries(list).filter(([id]) => !NEVER.includes(id)).map(line));
   out.push('', '## Skill template', '',
     'One reusable task. Copy it to `skills/<name>/SKILL.md` and never overwrite an existing file.', '',
     '````markdown', read(root, 'templates', 'skill.md'), '````', '',

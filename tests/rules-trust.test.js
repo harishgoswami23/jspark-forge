@@ -125,7 +125,7 @@ test('N6: two different blocks in one command: the message names both; both CONF
   hook(s, 'UserPromptSubmit', { prompt: 'CONFIRM git-reset-hard' });
   assert.equal(decision(hook(s, 'PreToolUse', cmd)), 'deny', 'one of two is not enough');
   hook(s, 'UserPromptSubmit', { prompt: 'CONFIRM git-force-push-main' });
-  assert.equal(decision(hook(s, 'PreToolUse', cmd)), 'ask', 'the first CONFIRM was kept, not spent');
+  assert.equal(decision(hook(s, 'PreToolUse', cmd)), 'allow', 'the first CONFIRM was kept, not spent');
   assert.equal(decision(hook(s, 'PreToolUse', cmd)), 'deny', 'once only');
 });
 

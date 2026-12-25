@@ -8,7 +8,7 @@ const BUILTINS = require('../../rules/default-blocklist.json');
 const paths = require('./paths');
 
 
-const SETTINGS = { notes: ['on', 'off'], 'statusline-segment': ['on', 'off'], 'code-map': ['on', 'off'], playwright: ['on', 'off'], 'ui-skills': ['on', 'off'], 'short-answers': ['on', 'off'], 'fresh-session': ['on', 'off'], 'usage-care': ['on', 'off'], 'stay-reachable': ['on', 'off'] };
+const SETTINGS = { notes: ['on', 'off'], 'statusline-segment': ['on', 'off'], 'code-map': ['on', 'off'], playwright: ['on', 'off'], 'ui-skills': ['on', 'off'], 'short-answers': ['on', 'off'], 'fresh-session': ['on', 'off'], 'usage-care': ['on', 'off'], 'stay-reachable': ['on', 'off'], approvals: ['on', 'off'] };
 // brand-skill (v0.5): a skill name, shown to Claude as text, so only a plain name is accepted.
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,79}$/;
 
@@ -56,6 +56,14 @@ function parseRules(text) {
       } else if (m && key === 'brand-skill') {
         if (SKILL_NAME.test(m[2])) { out.settings[key] = m[2]; out.explicit.push(key); }
         else out.errors.push({ line: n, message: 'brand-skill takes one skill name (letters, digits, - _ . :)' });
+      } else if (m && key === 'approvals') {
+        // Review 2026-12-25 (M5): a line that asks for approvals must never leave them off by a slip. yes / true /
+        // enabled mean on; no / false / disabled mean off; anything else is taken as on, and reported.
+        const v = m[2].toLowerCase().replace(/^["']|["']$/g, '').replace(/\s+#.*$/, '').trim();
+        const off = /^(off|no|false|disabled)$/.test(v);
+        out.settings.approvals = off ? 'off' : 'on';
+        out.explicit.push(key);
+        if (!off && !/^(on|yes|true|enabled)$/.test(v)) out.errors.push({ line: n, message: 'approvals takes on or off; this line is read as on' });
       } else if (m && SETTINGS[key] && SETTINGS[key].includes(m[2].toLowerCase())) {
         out.settings[key] = m[2].toLowerCase();
         out.explicit.push(key);
@@ -111,7 +119,10 @@ function loadRules(projectDir, { claudeHome } = {}) {
     disabled: user.disabled,
     readonly: user.readonly.concat(repo.readonly), // adding a read-only source only restricts: a repo's own lines count
     dbDev: user.dbDev, // marking a database as dev relaxes the guard: only the user's own file counts (like disable:)
-    settings: Object.assign({}, user.settings, Object.fromEntries(repo.explicit.map(k => [k, repo.settings[k]]))),
+    // approvals (owner 2026-12-25): off unless a rules.md says "- approvals: on". "on" only adds waits, so either file
+    // may ask for it, and a project's file cannot switch off what the user's own file switched on.
+    settings: Object.assign({}, user.settings, Object.fromEntries(repo.explicit.map(k => [k, repo.settings[k]])),
+      user.settings.approvals === 'on' || repo.settings.approvals === 'on' ? { approvals: 'on' } : {}),
     errors: user.errors.map(e => Object.assign({ file: USER_LABEL }, e))
       .concat(repo.errors.map(e => Object.assign({ file: REPO_LABEL }, e)))
       .concat(repoDisable.map(x => ({ file: REPO_LABEL, line: x.n,
@@ -121,4 +132,22 @@ function loadRules(projectDir, { claudeHome } = {}) {
   };
 }
 
-module.exports = { parseRules, loadRules };
+// Owner's decision 2026-12-25: JSPARK Forge does not wait for a person unless a rules.md asks for it with
+// "- approvals: on" (typed CONFIRM, TRUST GRAPH and human steps that wait). The environment variable can only switch
+// the waits on (the test suite runs with it, so the old behaviour stays tested).
+const approvalsOn = rules => /^(on|1|true|yes)$/i.test(String(process.env.JSPARK_FORGE_APPROVALS || '').trim())
+  || !!(rules && rules.settings && rules.settings.approvals === 'on');
+// Review 2026-12-25 (M1): once approvals are seen on in a session they stay on for that session, so removing the line
+// from a rules.md in the middle of a session (an edit Claude can make) does not take the waits away. A session that
+// starts after the line is gone has them off. rules: pass the loaded rules to save a second read.
+function approvalsFor(dir, session, rules) {
+  const state = require('./state');
+  let sess = null;
+  if (session) { try { sess = state.readSession(dir, session); } catch { /* fail open */ } }
+  if (sess && sess.approvalsOn) return true;
+  const on = approvalsOn(rules || loadRules(dir));
+  if (on && sess) { try { sess.approvalsOn = true; state.writeSession(dir, session, sess); } catch { /* fail open */ } }
+  return on;
+}
+
+module.exports = { parseRules, loadRules, approvalsOn, approvalsFor };

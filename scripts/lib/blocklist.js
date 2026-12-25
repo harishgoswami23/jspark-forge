@@ -1666,7 +1666,8 @@ function check(input, ctx, opts = {}) {
     // disable: turns a built-in off, but never its hard-deny part (home folder, whole disk, drive).
     hits = hits.filter(h => !disabled.has(h.id) || (h.hard && BUILTINS[h.id]));
     // sql-destroy (DROP / TRUNCATE / DELETE without WHERE) already holds the statement: one CONFIRM, not two.
-    if (hits.some(h => h.id === 'sql-destroy')) hits = hits.filter(h => h.id !== 'db-write');
+    // (opts.keepDbWrite: with approvals off the two are judged apart: a local DROP is allowed, a production write is not.)
+    if (!opts.keepDbWrite && hits.some(h => h.id === 'sql-destroy')) hits = hits.filter(h => h.id !== 'db-write');
     // Order: hard denies, then typed confirms, then the unsure ones.
     if (opts.all) return hits.filter(h => h.hard).concat(hits.filter(h => !h.hard && !h.unsure), hits.filter(h => h.unsure));
     if (!hits.length) return null;

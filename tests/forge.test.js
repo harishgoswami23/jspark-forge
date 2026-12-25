@@ -159,7 +159,7 @@ test('typed CONFIRM turns the next matching call into ask, once', () => {
   const p = run(dir, 'UserPromptSubmit', { prompt: 'CONFIRM git-reset-hard' });
   assert.match(JSON.parse(p.stdout).hookSpecificOutput.additionalContext, /git-reset-hard/);
   const first = decision(preBash(dir, 'git reset --hard'));
-  assert.equal(first.permissionDecision, 'ask');
+  assert.equal(first.permissionDecision, 'allow');
   assert.match(first.permissionDecisionReason, /git reset --hard|uncommitted/);
   assert.equal(decision(preBash(dir, 'git reset --hard')).permissionDecision, 'deny');
   const t = logText(dir);

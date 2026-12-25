@@ -8,6 +8,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// 0. Owner's decision 2026-12-25: approvals are off by default. The suite written before that runs with them on, as a
+//    project with "- approvals: on" in rules.md does; tests of the default set JSPARK_FORGE_APPROVALS to '' themselves.
+if (process.env.JSPARK_FORGE_APPROVALS === undefined) process.env.JSPARK_FORGE_APPROVALS = 'on';
 if (!process.env.FORGE_TEST_ISOLATED) {
   const run = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-run-'));
   process.env.TMPDIR = run;

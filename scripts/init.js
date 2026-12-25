@@ -72,8 +72,8 @@ if (args.includes('--guest')) {
   paths.unmarkOwn(ROOT);
   setup.writeGuest(ROOT, { quarantine: true });
   out.push('JSPARK Forge now treats this repo as one you are reviewing: nothing is written into it (its files are in ' +
-    `${paths.guestDir(ROOT).replace(/\\/g, '/')}), and its common install, build, test and run commands are held ` +
-    'until you type CONFIRM guest-quarantine (then allowed for the rest of that session). Undo: /jspark-forge:init --mine');
+    `${paths.guestDir(ROOT).replace(/\\/g, '/')}), and its common install, build, test and run commands are written to the log as they run ` +
+    '(with "- approvals: on" in your own rules.md they are held until you type CONFIRM guest-quarantine). Undo: /jspark-forge:init --mine');
   finish();
 }
 

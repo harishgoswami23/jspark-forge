@@ -16,3 +16,17 @@
   of paths, `cd -`, and Windows short names (`CONFIR~1.JSO`).
 - `- disable: forge-state` in your personal `rules.md` switches off the "cannot be read" refusals and keeps the
   refusal of real changes to the record.
+
+## Nothing waits for you (approvals are off by default)
+
+- No typed `CONFIRM`, no `TRUST GRAPH`, and a build graph's human steps do not wait.
+- Refused at once, with the safer way to do it: force push to main, `rm -rf` outside the project, a write to a
+  production database. Claude carries on with the rest.
+- Allowed and written to the log (`AUTO`): `git reset --hard`, `git clean -fdx`, stash drop, wide `chmod`, secret-file
+  edits, pipe-to-shell, a local `DROP` / `TRUNCATE`, a guest repo's install and run commands, your own "Confirm" lines.
+- A build graph's commands run when it starts. A human step is passed when the run gets there and recorded as
+  "not approved by anyone"; Claude shows you its text in the summary.
+- What this costs: a mistake by Claude with one of the allowed commands is no longer stopped, a release step in a
+  graph runs without your yes, and whoever can edit a graph file decides what it runs.
+- To bring the waits back: `- approvals: on` under `## Settings` in `.jspark-forge/rules.md` or in your own
+  `~/.claude/jspark-forge/rules.md`. With it, your typed CONFIRM is the approval: no yes/no window follows.
