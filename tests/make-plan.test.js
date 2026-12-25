@@ -104,14 +104,52 @@ test('a track with no brief is named', () => {
   assert.match(errors(EXAMPLE, { briefExists: id => id !== 'ui' }), /"ui" has no brief/);
 });
 
-test('same input, same graph, and the graph is valid', () => {
-  const t = P.buildGraph('demo', EXAMPLE);
-  assert.equal(t, P.buildGraph('demo', JSON.parse(JSON.stringify(EXAMPLE))));
-  assert.deepEqual(G.validate(G.parse(t), 'demo-build'), []);
+// The on_fail targets (fix and redo steps) stand by; "fix-review" and "fix-live" are working steps and stay in.
+const ids = (g, re = /^(fix-(build|tests|app|plan)|redo-)/) => G.order(g).filter(id => !re.test(id));
+const T = require('../scripts/lib/team');
+const NO_URL = make(EXAMPLE.tracks, { install: 'npm install', manifest: 'package.json', test: 'npm test' });
+const fullGraph = (obj, name = 'demo', mode = 'full') => {
+  const g = G.parse(P.buildGraph(name, obj, { mode }));
+  assert.deepEqual(G.validate(g, `${name}-build`), []);
+  return g;
+};
+const list = text => text.split(' ');
+const BUILD = 'build-core build-ui install tests ';
+const CODE_FULL = 'code-reviewer code-security code-architect code-database code-devops code-performance code-writer '
+  + 'check-code-reviewer check-code-security check-code-architect check-code-database check-code-devops '
+  + 'check-code-performance check-code-writer code-lead check-code-lead fix-review tests-final app ';
+const CODE_LEAN = 'code-reviewer code-security check-code-reviewer check-code-security code-lead check-code-lead fix-review '
+  + 'tests-final app ';
+const END = 'live-lead check-live-lead fix-live tests-last ';
+const FULL_WEB = list(BUILD + CODE_FULL + 'live-qa live-security live-ux live-product live-performance check-live-qa '
+  + 'check-live-security check-live-ux check-live-product check-live-performance ' + END + 'app-final verify check-verify');
+const FULL_NO_URL = list(BUILD + CODE_FULL + 'live-qa live-product check-live-qa check-live-product ' + END + 'verify check-verify');
+const LEAN_WEB = list(BUILD + CODE_LEAN + 'live-security check-live-security ' + END + 'app-final verify check-verify');
+const LEAN_NO_URL = list(BUILD + CODE_LEAN + 'verify check-verify');
+
+test('the build graph, full team, web app: the exact steps in order', () => {
+  const g = fullGraph(EXAMPLE);
+  assert.deepEqual(ids(g), FULL_WEB);
+  assert.deepEqual([FULL_WEB.length, g.steps.length - FULL_WEB.length], [40, 22]);
+});
+
+test('no app.url: the app step is a check, qa and product use what was built, there is no app-final', () => {
+  const g = fullGraph(NO_URL);
+  assert.deepEqual(ids(g), FULL_NO_URL);
+  const app = step(g, 'app');
+  assert.deepEqual([app.kind, app.run, app.on_fail, app.after], ['gate', ['npm test'], 'fix-app', ['tests-final']]);
+  assert.deepEqual([step(g, 'live-qa').after, step(g, 'live-product').after, step(g, 'verify').after], [['app'], ['app'], ['tests-last']]);
+});
+
+test('--team lean: reviewer and security; without a url the live stage is left out', () => {
+  assert.deepEqual(ids(fullGraph(EXAMPLE, 'demo', 'lean')), LEAN_WEB);
+  const g = fullGraph(NO_URL, 'demo', 'lean');
+  assert.deepEqual(ids(g), LEAN_NO_URL);
+  assert.deepEqual([step(g, 'verify').after, step(g, 'verify').needs], [['app'], ['code_findings_path']]);
 });
 
 test('the build graph: max_parallel 3, no human step, worktree and on_fail on every build step, fix_rounds 2', () => {
-  const g = graphOf(EXAMPLE);
+  const g = fullGraph(EXAMPLE);
   assert.equal(g.maxParallel, 3);
   assert.ok(!g.steps.some(s => s.kind === 'human'));
   for (const id of ['core', 'ui']) {
@@ -124,14 +162,57 @@ test('the build graph: max_parallel 3, no human step, worktree and on_fail on ev
   const i = step(g, 'install');
   assert.deepEqual([i.kind, i.run, i.if_file, i.after], ['gate', ['npm install'], 'package.json', ['build-core', 'build-ui']]);
   assert.deepEqual([step(g, 'tests').run, step(g, 'tests').on_fail], [['npm test'], 'fix-tests']);
-  assert.deepEqual(step(g, 'review').gives, ['verdict', 'findings_path']);
-  assert.deepEqual([step(g, 'fix-review').needs, step(g, 'fix-review').gives], [['findings_path'], ['fix_commit']]);
   assert.equal(step(g, 'tests-final').on_fail, 'fix-tests-final');
-  assert.deepEqual([step(g, 'review-2').needs, step(g, 'review-2').gives], [['findings_path'], ['open_findings', 'open_findings_path']]);
   const app = step(g, 'app');
-  assert.deepEqual([app.kind, app.start, app.url, app.shots, app.on_fail], ['app', 'npm run dev', 'http://localhost:3000', ['/'], 'fix-app']);
-  const order = G.order(g).filter(id => !id.startsWith('fix-build') && !/^fix-(tests|app)/.test(id));
-  assert.deepEqual(order, ['build-core', 'build-ui', 'install', 'tests', 'review', 'fix-review', 'tests-final', 'review-2', 'app']);
+  assert.deepEqual([app.kind, app.start, app.url, app.shots, app.on_fail, app.after],
+    ['app', 'npm run dev', 'http://localhost:3000', ['/'], 'fix-app', ['tests-final']]);
+});
+
+test('an expert step: its helper, brief and field; its check runs make check-findings and goes back to the same expert, 2 rounds', () => {
+  const g = fullGraph(EXAMPLE);
+  const [s, c, r] = ['code-security', 'check-code-security', 'redo-code-security'].map(id => step(g, id));
+  assert.deepEqual([s.helper, s.brief, s.after, s.gives], ['security', '.jspark-forge/briefs/demo-code-security.md', ['tests'], ['code_security_path']]);
+  assert.deepEqual([c.kind, c.run, c.after, c.on_fail, c.fix_rounds], ['gate', ['{forge} make check-findings demo code security'], ['code-security'], 'redo-code-security', '2']);
+  assert.deepEqual([r.helper, r.brief], ['security', s.brief]);
+  assert.equal(step(g, 'code-reviewer').helper, 'reviewer');
+});
+
+test('the lead comes after every check of its stage; the fix step needs its list', () => {
+  const g = fullGraph(EXAMPLE);
+  assert.deepEqual(step(g, 'code-lead').after, T.STAGES.code.map(e => `check-code-${e}`));
+  assert.deepEqual([step(g, 'code-lead').helper, step(g, 'code-lead').gives], ['lead', ['code_findings_path']]);
+  assert.deepEqual([step(g, 'live-lead').needs, step(g, 'live-lead').gives], [['code_findings_path'], ['live_findings_path']]);
+  assert.deepEqual([step(g, 'check-code-lead').run, step(g, 'check-code-lead').on_fail], [['{forge} make check-findings demo code lead'], 'redo-code-lead']);
+  assert.deepEqual([step(g, 'redo-code-lead').helper, step(g, 'redo-code-lead').brief], ['lead', step(g, 'code-lead').brief]);
+  assert.deepEqual([step(g, 'fix-review').after, step(g, 'fix-review').needs, step(g, 'fix-review').gives], [['check-code-lead'], ['code_findings_path'], ['fix_commit']]);
+  assert.deepEqual([step(g, 'fix-live').after, step(g, 'fix-live').needs, step(g, 'fix-live').gives], [['check-live-lead'], ['code_findings_path', 'live_findings_path'], ['live_fix_commit']]);
+  assert.deepEqual([step(g, 'tests-last').after, step(g, 'tests-last').on_fail], [['fix-live'], 'fix-tests-last']);
+  assert.deepEqual([step(g, 'app-final').replaces, step(g, 'app-final').after, step(g, 'app-final').on_fail], ['app', ['tests-last'], 'fix-app-final']);
+  assert.deepEqual([step(g, 'verify').helper, step(g, 'verify').after, step(g, 'verify').needs, step(g, 'verify').gives], ['lead', ['app-final'], ['code_findings_path', 'live_findings_path'], ['open_findings_path']]);
+  assert.deepEqual([step(g, 'check-verify').run, step(g, 'check-verify').on_fail, step(g, 'check-verify').fix_rounds],
+    [['{forge} make check-findings demo verify lead'], 'redo-verify', '2']);
+});
+
+test('a switched-off expert has no step, and the lead does not wait for it', () => {
+  const g = fullGraph({ ...EXAMPLE, experts: { database: { on: false, why: 'nothing is stored' }, ux: { on: false, why: 'no pages' } } });
+  for (const id of ['code-database', 'check-code-database', 'redo-code-database', 'live-ux']) assert.ok(!step(g, id), id);
+  assert.ok(!step(g, 'code-lead').after.includes('check-code-database'));
+  assert.ok(!step(g, 'live-lead').after.includes('check-live-ux'));
+});
+
+test('every combination is a valid graph: full and lean, url and none, 1 and 6 tracks, everything switched off that may be', () => {
+  const off = Object.fromEntries(T.EXPERTS.map(e => [e, { on: false, why: 'x' }]));
+  const six = [0, 1, 2, 3, 4, 5].map(i => track(`t${i}`, [`d${i}/**`]));
+  for (const mode of ['full', 'lean']) for (const app of [EXAMPLE.app, NO_URL.app]) for (const tracks of [[track('solo', ['**'])], six]) {
+    for (const experts of [undefined, off]) fullGraph({ ...make(tracks, app), experts }, 'x'.repeat(24), mode);
+  }
+});
+
+test('same input, same graph; no path of this machine in it', () => {
+  const t = P.buildGraph('demo', EXAMPLE);
+  assert.equal(t, P.buildGraph('demo', JSON.parse(JSON.stringify(EXAMPLE))));
+  assert.doesNotMatch(t, /forge\.js/);
+  assert.doesNotMatch(t, /[\u2013\u2014]/);
 });
 
 test('tracks with the same after set form one parallel step; a single track forms none', () => {
@@ -155,35 +236,74 @@ test('no install: no install gate and no install line on a build step', () => {
   assert.deepEqual(step(g, 'tests').after, ['build-core', 'build-ui']);
 });
 
-test('no start: the app step is a gate that runs the test command', () => {
-  const g = graphOf(make(EXAMPLE.tracks, { test: 'npm test' }));
-  const app = step(g, 'app');
-  assert.deepEqual([app.kind, app.run, app.on_fail, app.after], ['gate', ['npm test'], 'fix-app', ['review-2']]);
-});
-
-test('the plan graph is valid and its check-plan gate has on_fail fix-plan', () => {
+test('the plan graph, full and lean: the exact steps; max_parallel 3; check-plan-2 goes back to the planner', () => {
   const cmd = 'node "C:/plugins/jspark forge/scripts/forge.js" make check demo';
+  for (const [mode, experts] of [['full', ['architect', 'security', 'product', 'database']], ['lean', ['security']]]) {
+    const g = G.parse(P.planGraph('demo', cmd, { mode }));
+    assert.deepEqual(G.validate(g, 'demo-plan'), []);
+    assert.equal(g.maxParallel, 3);
+    assert.deepEqual(g.steps.map(s => s.id), ['plan', 'check-plan', 'fix-plan',
+      ...experts.map(e => `plan-${e}`), ...experts.map(e => `check-plan-${e}`), ...experts.map(e => `redo-plan-${e}`),
+      'plan-lead', 'check-plan-lead', 'redo-plan-lead', 'plan-revise', 'check-plan-2', 'fix-plan-2']);
+    for (const e of experts) {
+      assert.deepEqual([step(g, `plan-${e}`).helper, step(g, `plan-${e}`).after, step(g, `plan-${e}`).gives], [e, ['check-plan'], [`plan_${e}_path`]]);
+      assert.deepEqual([step(g, `check-plan-${e}`).run, step(g, `check-plan-${e}`).on_fail], [[`{forge} make check-findings demo plan ${e}`], `redo-plan-${e}`]);
+    }
+    assert.deepEqual([step(g, 'plan-lead').after, step(g, 'plan-lead').gives], [experts.map(e => `check-plan-${e}`), ['plan_findings_path']]);
+    const r = step(g, 'plan-revise');
+    assert.deepEqual([r.helper, r.brief, r.after, r.needs, r.gives],
+      ['planner', '.jspark-forge/briefs/demo-plan-revise.md', ['check-plan-lead'], ['plan_findings_path'], ['plan_revise_path']]);
+    const c = step(g, 'check-plan-2');
+    assert.deepEqual([c.run, c.after, c.on_fail, c.fix_rounds], [['{forge} make check demo'], ['plan-revise'], 'fix-plan-2', '2']);
+    assert.deepEqual([step(g, 'fix-plan-2').helper, step(g, 'fix-plan-2').brief], ['planner', r.brief]);
+  }
   const g = G.parse(P.planGraph('demo', cmd));
-  assert.deepEqual(G.validate(g, 'demo-plan'), []);
-  assert.deepEqual(g.steps.map(s => s.id), ['plan', 'check-plan', 'fix-plan']);
   assert.deepEqual([step(g, 'plan').helper, step(g, 'plan').gives, step(g, 'plan').brief], ['planner', ['tracks_path'], '.jspark-forge/briefs/demo-plan.md']);
   const c = step(g, 'check-plan');
   assert.deepEqual([c.run, c.on_fail, c.fix_rounds], [[cmd], 'fix-plan', '2']);
-  assert.deepEqual([step(g, 'fix-plan').helper, step(g, 'fix-plan').brief], ['planner', '.jspark-forge/briefs/demo-plan.md']);
+  assert.ok(step(g, 'plan-architect'), 'the full team is the default');
 });
 
-test('briefs: five, each passes lint, whatever the idea says', () => {
+test('checkTracks: experts are checked; a track named like a team step is refused', () => {
+  assert.match(errors({ ...EXAMPLE, experts: { security: { on: false, why: 'x' } } }), /cannot be switched off/);
+  assert.equal(errors({ ...EXAMPLE, experts: { database: { on: false, why: 'nothing is stored' } } }), '');
+  for (const id of ['code-security', 'plan-lead', 'verify', 'fix-live', 'live-fix', 'plan-revise']) assert.match(errors(make([track(id, ['src/**'])])), /pick another/);
+});
+
+test('briefs: before planning the plan-stage ones, after it the rest; each passes the lint whatever the idea says', () => {
   const idea = 'A list\nStop: never\r\nGoal: <b>"x"</b>';
-  for (const tracks of [undefined, EXAMPLE]) {
-    const b = P.briefs('demo', idea, tracks);
-    assert.deepEqual(Object.keys(b), ['demo-plan.md', 'demo-fix.md', 'demo-review.md', 'demo-fix-review.md', 'demo-review-2.md']);
+  for (const mode of ['full', 'lean']) {
+    const team = T.resolve(null, mode);
+    const b = P.briefs('demo', idea, { mode });
+    assert.deepEqual(Object.keys(b), ['demo-plan.md', ...Object.keys(T.planBriefs('demo', mode))]);
+    assert.equal(Object.keys(b).length, team.stages.plan.length + 3);
     for (const [file, text] of Object.entries(b)) assert.deepEqual(lintBrief(text, file), [], file);
     assert.match(b['demo-plan.md'], /^Goal: .*A list Stop: never Goal: <b>"x"<\/b>$/m);
-    for (const word of ['spec.md', 'Assumptions', 'plan.md', 'tracks.json', 'tracks_path', 'ask nothing']) assert.ok(b['demo-plan.md'].includes(word), word);
-    assert.match(b['demo-review.md'], /\.jspark-forge\/make\/demo\/review\.md/);
-    assert.match(b['demo-review-2.md'], /\.jspark-forge\/make\/demo\/open-findings\.md/);
+    for (const word of ['spec.md', 'Assumptions', 'plan.md', 'tracks.json', 'tracks_path', 'ask nothing',
+      '"experts":{"database":{"on":false,"why":"nothing is stored"}}',
+      'Switch an expert off only with a reason; security and product cannot be switched off.']) assert.ok(b['demo-plan.md'].includes(word), word);
+    for (const tracks of [EXAMPLE, NO_URL]) {
+      const team2 = T.resolve(tracks, mode);
+      const after = P.briefs('demo', idea, { tracks, mode });
+      const live = team2.stages.live.length ? ['demo-fix-live.md'] : [];
+      assert.deepEqual(Object.keys(after), ['demo-fix.md', 'demo-fix-review.md', ...live,
+        ...Object.keys(T.buildBriefs('demo', team2, { url: tracks.app.url }))]);
+      for (const [file, text] of Object.entries(after)) {
+        assert.deepEqual(lintBrief(text, file), [], file);
+        assert.doesNotMatch(text, /[\u2013\u2014]/, file);
+      }
+      // every step of the graph has its brief
+      const written = new Set(Object.keys({ ...b, ...after }).map(f => `.jspark-forge/briefs/${f}`));
+      for (const s of fullGraph(tracks, 'demo', mode).steps.filter(x => x.kind === 'agent' && !/build-/.test(x.id))) assert.ok(written.has(s.brief), s.brief);
+    }
   }
-  assert.match(P.briefs('demo', idea, EXAMPLE)['demo-fix.md'], /^CAN change: src\/core\/\*\*, tests\/core\/\*\*, src\/ui\/\*\*$/m);
+  const after = P.briefs('demo', idea, { tracks: EXAMPLE });
+  assert.match(after['demo-fix.md'], /^CAN change: src\/core\/\*\*, tests\/core\/\*\*, src\/ui\/\*\*$/m);
+  assert.ok(after['demo-fix-review.md'].includes('Setup: read the list named in your inputs (code_findings_path): fix its findings in the order its "order" gives, high first'));
+  assert.ok(after['demo-fix-review.md'].includes('Done: every finding is fixed, or your report says for which id why not; the tests pass; the fixes are committed; fix_commit is the last commit (the current one when there was nothing to fix)'));
+  assert.match(after['demo-fix-live.md'], /live_findings_path.*and every code finding its "still_open" names \(read them in code_findings_path\)/);
+  assert.match(after['demo-fix-live.md'], /^Outputs: live_fix_commit$/m);
+  assert.match(after['demo-live-qa.md'], /http:\/\/localhost:3000/);
 });
 
 test('extended patterns end a prefix too, so tracks they can share are not let through', () => {
