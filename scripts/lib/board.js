@@ -7,12 +7,17 @@ const path = require('path');
 const paths = require('./paths');
 const fsx = require('./fsx');
 const app = require('./app-step');
+const team = require('./team');
+const findings = require('./findings');
 
 const RELOAD_S = 5;
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const COLUMNS = ['Waiting', 'Working', 'Done', 'Failed'];
 const COLUMN_OF = { running: 'Working', interrupted: 'Working', done: 'Done', failed: 'Failed' };
 const GRAPH_STATE = { open: 'In progress', finished: 'Finished', stopped: 'Stopped' };
+// The expert team's helpers, in the order of the panel.
+const TEAM = ['reviewer', 'architect', 'security', 'product', 'database', 'qa', 'devops', 'performance', 'ux', 'writer', 'lead'];
+const TEAM_TONE = { Working: 'now', Done: 'good', Failed: 'bad' };
 
 const stateDir = dir => path.join(paths.forgeDir(dir), 'state');
 const boardFile = dir => path.join(paths.forgeDir(dir), 'board.html');
@@ -101,6 +106,52 @@ function appOf(m, records, asked) {
   return { url: String(found.url), running: asked.get(key) };
 }
 
+// One row per expert of a run: what it is doing, at which stages, and why it was left out.
+function teamRows(m, records) {
+  const steps = records.flatMap(r => r.graph.steps
+    .filter(x => TEAM.includes(x.helper) && r.steps[x.id])
+    .map(x => ({ helper: x.helper, id: String(x.id), state: r.steps[x.id].state })));
+  // Before the team the reviewer already reviewed: that step alone is not a team.
+  if (!m.team && !steps.some(s => s.helper !== 'reviewer')) return [];
+  const off = list(m.team && m.team.off).filter(o => o && team.WORD[o.stage]);
+  return TEAM.flatMap(expert => {
+    const mine = steps.filter(s => s.helper === expert);
+    const out = off.filter(o => o.expert === expert);
+    if (!mine.length && !out.length) return [];
+    if (!mine.length) {
+      return [{ expert, state: 'Not on this run', stages: [], note: [...new Set(out.map(o => text(o.why)))].join('; ') }];
+    }
+    const is = (...states) => mine.some(s => states.includes(s.state));
+    let state = 'Waiting';
+    if (is('running', 'interrupted')) state = 'Working';
+    else if (is('failed')) state = 'Failed';
+    else if (mine.every(s => s.state === 'done' || s.state === 'standby')) state = 'Done';
+    // "code-security", "check-code-lead", "redo-live-ux": the stage is in the step's name. "verify" has none.
+    const at = new Set(mine.map(s => s.id.replace(/^(check|redo)-/, '').split('-')[0]));
+    return [{ expert, state,
+      stages: Object.keys(team.STAGES).filter(k => at.has(k)).map(k => team.WORD[k]),
+      note: out.map(o => `Not ${team.WORD[o.stage]}: ${text(o.why)}`).join('; ') }];
+  });
+}
+
+// The count by severity and state, and whether the last check has said anything yet.
+function findingsOf(dir, name) {
+  if (!NAME.test(String(name))) return null;
+  try {
+    const count = findings.tally(dir, name);
+    if (!count) return null;
+    // tally counts from the open list only when that list passes its check: it did when both counts are the same.
+    const last = findings.read(dir, name).open;
+    const said = last && Array.isArray(last.findings) ? last.findings : null;
+    const same = (s, state, n) => said.filter(f => f && f.severity === s && f.state === state).length === n;
+    const checkedAgain = !!said && findings.SEVERITIES.every(s =>
+      same(s, 'open', count[s].open) && same(s, 'fixed', count[s].fixed) && same(s, 'not verified', count[s].notVerified));
+    // Counts only: the other lists tally carries are text from the files.
+    const counts = Object.fromEntries(findings.SEVERITIES.map(s => [s, count[s]]));
+    return { ...counts, total: count.total, checkedAgain };
+  } catch { return null; }
+}
+
 function collect(dir) {
   let files = [];
   try { files = fs.readdirSync(stateDir(dir)); } catch { /* no record yet */ }
@@ -114,12 +165,14 @@ function collect(dir) {
     .map(m => {
       const found = [m.planGraph, m.buildGraph].map(n => [n, record(dir, n)]).filter(([, r]) => r);
       found.forEach(([n]) => used.add(n));
+      const rows = teamRows(m, found.map(([, r]) => r));
       return {
         name: String(m.name), idea: text(m.idea), state: text(m.state), startedAt: num(m.startedAt), endedAt: num(m.endedAt),
         app: appOf(m, found.map(([, r]) => r), asked),
         changes: changes(found.map(([, r]) => r)),
         assumptions: list(m.assumptions).map(String), openFindings: list(m.openFindings).map(String),
         graphs: found.map(([n, r]) => graphModel(n, r)),
+        team: rows, findings: findingsOf(dir, m.name),
       };
     });
   const active = readJson(path.join(stateDir(dir), 'graph-active.json')) || {};
@@ -151,6 +204,17 @@ h4 span{color:#64748B;font-weight:400;margin-left:8px}
 .open{display:inline-block;margin-top:16px;padding:12px 24px;background:#FF7A00;color:#FFFFFF;font-size:14px;font-weight:700;text-decoration:none;border-radius:2px}
 .open:focus-visible{outline:2px solid #1E293B;outline-offset:2px}
 .off{margin-top:16px;color:#64748B}
+.panels{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:32px;margin-top:32px;align-items:start}
+.panel h3{margin-bottom:12px}
+.panel table{width:100%;border-collapse:collapse;font-size:14px}
+.panel th,.panel td{border:1px solid #E2E8F0;padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:normal}
+.panel thead th{background:#1E293B;border-color:#1E293B;color:#FFFFFF;font-size:12px;letter-spacing:0.3px}
+.panel .count td,.panel .count th+th{text-align:right}
+.panel small{display:block;color:#64748B;font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.panel .pill{white-space:nowrap}
+.pill.now{background:#FFFFFF;border-color:#1E293B;color:#1E293B}
+.panel p{color:#64748B;font-size:14px}
+.panel table+p{font-size:12px;margin-top:8px}
 .graph{margin-top:32px}
 .graph:first-child{margin-top:0}
 .graph .facts{margin:0 0 16px}
@@ -168,8 +232,8 @@ h4 span{color:#64748B;font-weight:400;margin-left:8px}
 .notes li{margin-bottom:8px}
 .empty{margin-top:32px}
 footer{margin-top:48px;color:#64748B;font-size:12px}
-@media (max-width:900px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:560px){main{padding:24px 16px}.board,.notes{grid-template-columns:minmax(0,1fr)}.none{display:none}h1{font-size:24px}}
+@media (max-width:900px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}.panels{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){main{padding:24px 16px}.board,.notes{grid-template-columns:minmax(0,1fr)}.none{display:none}h1{font-size:24px}.panel th,.panel td{padding:8px}}
 `;
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -208,13 +272,36 @@ function appHtml(app) {
   return `<a class="open" href="${esc(app.url)}">Open the app: ${esc(app.url)}</a>`;
 }
 
+const panel = (title, body) => `<section class="panel" aria-label="${title}"><h3>${title}</h3>${body}</section>`;
+const table = (cls, heads, rows) => `<table${cls ? ` class="${cls}"` : ''}><thead><tr>` +
+  `${heads.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+const tr = (label, cells) => `<tr><th scope="row">${esc(label)}</th>${cells.map(c => `<td>${c}</td>`).join('')}</tr>`;
+
+function teamHtml(rows) {
+  return panel('Team', table('', ['Expert', 'State', 'Stages'], rows.map(r => tr(r.expert, [
+    pill(r.state, TEAM_TONE[r.state]),
+    `${esc(r.stages.join(', '))}${r.note ? `<small dir="auto">${esc(r.note)}</small>` : ''}`,
+  ]))));
+}
+
+// Counts only: what a finding says can hold attack input, so none of its text is on the page.
+function findingsHtml(f) {
+  if (!f) return panel('Findings', '<p>No findings filed yet</p>');
+  const rows = findings.SEVERITIES.map(s => tr(s.charAt(0).toUpperCase() + s.slice(1),
+    [f[s].open, f[s].fixed, f[s].notVerified].map(esc)));
+  return panel('Findings', table('count', ['Severity', 'Open', 'Fixed', 'Not verified'], rows) +
+    (f.checkedAgain ? '' : '<p>Not checked again yet: every finding counts as open</p>'));
+}
+
 function makeHtml(m) {
   const sum = key => Math.round(m.graphs.reduce((a, g) => a + g[key], 0) * 10) / 10;
   const tone = { done: 'good', 'done with open findings': 'warn', stopped: 'bad' }[m.state];
+  const panels = m.team.length || m.findings
+    ? `<div class="panels">${m.team.length ? teamHtml(m.team) : ''}${findingsHtml(m.findings)}</div>` : '';
   const notes = noteList('Assumptions', m.assumptions) + noteList('Open findings', m.openFindings) +
     noteList('Changes and retries', m.changes);
   return `<section class="build"><h2 dir="auto">${esc(m.idea || m.name)}</h2>` +
-    `<div class="facts">${pill(m.state.charAt(0).toUpperCase() + m.state.slice(1), tone)}${figures(sum('minutes'), sum('tokens'))}</div>${appHtml(m.app)}` +
+    `<div class="facts">${pill(m.state.charAt(0).toUpperCase() + m.state.slice(1), tone)}${figures(sum('minutes'), sum('tokens'))}</div>${appHtml(m.app)}${panels}` +
     `${m.graphs.map(graphHtml).join('')}${notes ? `<div class="notes">${notes}</div>` : ''}</section>`;
 }
 
