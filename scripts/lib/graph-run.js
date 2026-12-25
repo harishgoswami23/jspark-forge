@@ -1399,6 +1399,11 @@ async function app(dir, n, id, sid, opts = {}) {
     const logShown = paths.display(dir, log);
     const began = Date.now(); // the record's time: owns() compares it with the process's own start
     const r = await (opts.start || A.start)({ dir, cmd: x.start, url: x.url, log, shell: gateShell() });
+    // A port another program holds is not the app's fault: nothing was started, the step is not failed and no fix
+    // round is used (an earlier run's app that could not be confirmed as that app holds its port like this).
+    if (!r.ok && /^something already answers at /.test(String(r.reason))) {
+      return `${left}${lbl(id, 'app')} was not started: ${clean(r.reason, 200)}. The step is not failed. If the app of an earlier make run holds the port, stop it: node "${FORGE_JS}" make stop <name>; otherwise tell the user what is taken. Then run: node "${FORGE_JS}" graph app ${n} ${id}\n`;
+    }
     const outDir = path.join(paths.repoForgeDir(dir), 'make', n.replace(/-build$/, ''), 'shots');
     const pics = r.ok ? await (opts.shots || A.shots)({ dir, url: x.url, paths: x.shots, outDir }) : { files: [], note: '' };
     const shown = pics.files.map(f => paths.display(dir, f));

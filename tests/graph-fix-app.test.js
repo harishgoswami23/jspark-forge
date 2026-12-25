@@ -414,3 +414,24 @@ test('the app record carries the time the app was started, and the process is ow
   assert.equal(A.owns(s.app), true);
   assert.equal(A.owns({ pid: s.app.pid, at: s.app.at - 6 * 60000 }), false);
 });
+
+// Known gap after the second review: a port another program holds (an earlier run's app that could not be confirmed)
+// is not the app's fault, so it does not fail the step or use a fix round.
+test('a port that something else holds: the app step is not failed and no fix round is used', { skip }, async t => {
+  const { dir, port } = await appProject(t, { extra: `- on_fail: fix-app\n- fix_rounds: 1\n\n${fixStep('fix-app')}` });
+  const other = require('node:net').createServer(c => c.end()).listen(port, '127.0.0.1');
+  await new Promise(r => other.once('listening', r));
+  t.after(() => other.close());
+  cli(dir, 'next', 'g');
+  const before = st(dir).steps.app.state;
+  const out = await inProcess(dir, { start: quick });
+  assert.match(out, new RegExp(`^Step app was not started: something already answers at http://127\\.0\\.0\\.1:${port}; stop it first\\. The step is not failed\\.`));
+  assert.match(out, /make stop <name>/);
+  assert.match(out, /graph app g app/);
+  const s = st(dir).steps.app;
+  assert.equal(s.state, before);
+  assert.equal(s.fixRounds || 0, 0);
+  assert.equal(s.app, undefined);
+  await new Promise(r => other.close(r));
+  assert.match(await inProcess(dir, { start: quick }), /^Step app passed/);
+});
