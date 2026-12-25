@@ -52,8 +52,8 @@ const CASES = {
     [bash('perl -pi -e s/running/done/ .jspark-forge/state/graph-g.json'), 'forge-state!'],
     [bash('patch .jspark-forge/state/graph-g.json p.diff'), 'forge-state!'],
     [bash('git mv x.json .jspark-forge/state/graph-trust.json'), 'forge-state!'],
-    // Re-review 2026-11-20 (owner's rule): what only the text shows is an ask ('?'), never a hard deny.
-    [bash('F=.jspark-forge/state/graph-g.json; echo {} > $F'), 'forge-state?'],
+    // Issue 18: a variable set earlier in the same line is resolved; what cannot be told ('?') is refused, never asked.
+    [bash('F=.jspark-forge/state/graph-g.json; echo {} > $F'), 'forge-state!'],
     [bash('echo {} > .jspark-forge/state/gr*-trust.json'), 'forge-state!'],
     [bash('echo {} > .jspark-forge/st*/graph-trust.json'), 'forge-state!'],
     [bash('echo {} > .jspark-forge/state/"graph"-trust.json'), 'forge-state!'],
@@ -133,7 +133,7 @@ const CASES = {
     [bash('git rm -r .jspark-forge/state'), 'forge-state!'],
     [edit('.jspark-forge\\state\\GRAPH-trust.json'), 'forge-state!'],
     // M5: ordinary idioms that reach the record only through text: ask
-    [bash("D=.jspark-forge/state; echo '{}' > $D/graph-demo.json"), 'forge-state?'],
+    [bash("D=.jspark-forge/state; echo '{}' > $D/graph-demo.json"), 'forge-state!'],
     [bash("find .jspark-forge -name 'graph-*.json' -exec sed -i 's/running/done/' {} \\;"), 'forge-state?'],
     [bash('grep -rl running .jspark-forge | xargs sed -i s/running/done/'), 'forge-state?'],
     [bash('for f in .jspark-forge/state/*.json; do sed -i s/running/done/ "$f"; done'), 'forge-state?'],
@@ -268,6 +268,83 @@ const CASES = {
     [bash('date >> .jspark-forge/state/session-note.txt'), null],
     [bash('node scripts/forge.js SessionStart'), 'forge-state!'],
     [bash('date > .jspark-forge/state/graph-demo.json'), 'forge-state!'],
+  ],
+  // Issue 18 (2026-12-16): no approval window. A line is allowed when no change target can be the record, and
+  // refused at once ('?') when that cannot be told. The notes file never causes a refusal.
+  'forge-state automatic decisions (issue 18)': [
+    [bash(`F=work/plan\ncat >> $F/progress.md <<'E'\nstep 8 done\nE\nsed -i 's/^Step: .*/Step: 8/' "${PROJECT.replace(/\\/g, '/')}/.jspark-forge/state/notes.md"`), null],
+    [bash("for f in a.md b.md; do echo x >> \"$f\"; done; sed -i 's/a/b/' .jspark-forge/state/notes.md"), null],
+    [bash('F=docs/plan.md; echo x >> "$F"; echo y >> .jspark-forge/state/notes.md'), null],
+    [bash('echo x >> "$OUT/progress.md"; cat .jspark-forge/handoff.md'), null],
+    [bash('echo x >> $OUT/sub/progress.md && ls .jspark-forge/state'), null],
+    [bash('prettier --write .jspark-forge/state/notes.md'), null],
+    [bash("echo '{}' > JSPARK~1/state/notes.md"), null],
+    [edit('.JSPARK~1/state/notes.md', 'Write'), null],
+    [edit('//server/share/proj/.jspark-forge/handoff.md', 'Write'), null],
+    [bash('S=.jspark-forge/state; echo done >> $S/notes.md'), null],
+    // the record through a variable: resolved, so refused for good
+    [bash('S=.jspark-forge/state; echo {} > $S/confirm.json'), 'forge-state!'],
+    [bash('S=.jspark-forge; G=$S/state/graph-x.json; echo {} > "$G"'), 'forge-state!'],
+    [bash('S=.jspark-forge/state; cd $S && echo {} > graph-x.json'), 'forge-state!'],
+    [bash('S=.jspark-forge/state; cp /tmp/graph-x.json "${S}/"'), 'forge-state!'],
+    // a variable that cannot be told: refused when its target could be the record
+    [bash('echo x > $D/graph-demo.json; cat .jspark-forge/handoff.md'), 'forge-state?'],
+    [bash('echo x > $D/confirm.json; ls .jspark-forge'), 'forge-state?'],
+    [bash('mv $D/state /tmp/s; ls .jspark-forge'), 'forge-state?'],
+    [bash('echo x > $D/../state/notes.md; ls .jspark-forge'), 'forge-state?'],
+    [bash('echo x >> "$F"; cat .jspark-forge/handoff.md'), 'forge-state?'],
+    [bash('F=docs; F=.jspark-forge/state; echo {} > $F/graph-x.json'), 'forge-state?'],
+    [bash('F=.jspark-forge/state/graph-x.json; false && F=docs/a.md; echo {} > $F'), 'forge-state?'],
+    [bash('echo {} > $F; F=.jspark-forge/state/graph-x.json'), 'forge-state?'],
+    [bash('F=.jspark-forge/state/graph-x.json; unset F; echo {} > $F'), 'forge-state?'],
+    [bash('F=.jspark-forge/state/graph-x.json true; echo {} > $F'), 'forge-state?'],
+    [bash('X=$(dirname .jspark-forge/state/notes.md); mv $X /tmp/s; echo y >> .jspark-forge/state/notes.md'), 'forge-state?'],
+    [bash('mytool .jspark-forge/state/graph-x.json'), 'forge-state?'],
+    [bash('mytool --out=.jspark-forge/state/graph-x.json'), 'forge-state?'],
+    // Review of issue 18 (2026-12-25). H1: a variable holding more than one word, an option or a pattern is not one path.
+    [bash('FILES="work/a.txt .jspark-forge/state/graph-trust.json"; rm -f $FILES'), 'forge-state?'],
+    [bash('T="work/a .jspark-forge/state"; mv $T /tmp/'), 'forge-state?'],
+    [bash('L="-rf .jspark-forge/state"; rm $L'), 'forge-state?'],
+    [bash('F=gr*; echo {} > .jspark-forge/state/$F'), 'forge-state?'],
+    // H2: a word of an unknown command that is not one clean path (a command text, key=path, a list, a mount)
+    [bash('watch "rm .jspark-forge/state/graph-trust.json"'), 'forge-state?'],
+    [bash('mytool out=.jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    [bash('mytool -o.jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    [bash('mytool work/a.json,.jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    [bash('docker run --rm -v "./.jspark-forge/state:/s" alpine rm /s/graph-trust.json'), 'forge-state?'],
+    [bash('mytool --map=.jspark-forge/state/notes.md=.jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    // M1: $_ (the last argument of the command before) can be the notes path itself
+    [bash('touch .jspark-forge/state/notes.md; mv "${_%/*}" /tmp/s'), 'forge-state?'],
+    // L1: an assignment that may not take effect, or that another file may change
+    [bash('(D=work); mv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('[ -d build ] && D=build; mv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('if true; then\nD=work\nfi; mv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('D=work & mv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('F=work; . ./vars.sh; mv $F/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    // L2: the other form of 8.3 short name; L3: "cd -" goes to a folder we cannot know
+    [bash('mv $D/GR4F2A~1.JSO /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [edit('.jspark-forge/state/GR1A2B~1.JSO', 'Write'), 'forge-state?'],
+    [bash('cd work; cd -; rm .jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    // the notes file through a variable, or as a copy's destination, with something unclear beside it
+    [bash('N="$PWD/.jspark-forge/state/notes.md"; echo x >> "$N"; npm test 2>&1 | tee $LOG'), null],
+    [bash('N=.jspark-forge/state/notes.md; date >> $N; npm test 2>&1 | tee $LOG'), null],
+    [bash('N=.jspark-forge/state/notes.md; date >> $N; mv "$(dirname $N)" /tmp/x'), 'forge-state?'],
+    [bash('cp work/n.md .jspark-forge/state/notes.md; npm test | tee $LOG'), null],
+    [bash('f=docs/a.md; echo x > $f; test -f $f; cat .jspark-forge/handoff.md'), null],
+    [bash('mkdir -p out; F=out/a.md; echo x > $F; cat .jspark-forge/handoff.md'), null],
+    // Second review pass (2026-12-25). N1: every form of use of a notes variable counts; N2: a link made over the
+    // notes file; N3: names set by printf -v, read and the like; N4: an unknown command on another file in the state folder.
+    [bash('N=.jspark-forge/state/notes.md; date >> $N; mv "${N%/*}" /tmp/s'), 'forge-state?'],
+    [bash("ln -sf confirm.json .jspark-forge/state/notes.md && echo '{}' > .jspark-forge/state/notes.md"), 'forge-state?'],
+    [bash('D=work; printf -vD %s .jspark-forge/state; mv $D/graph-trust.json /tmp/x'), 'forge-state?'],
+    [bash('D=work; read D < p.txt; mv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('D=work\\\n&\nmv $D/graph-trust.json /tmp/x; ls .jspark-forge'), 'forge-state?'],
+    [bash('rename tmp graph-trust .jspark-forge/state/tmp.json'), 'forge-state?'],
+    [bash('mytool .jspark-forge/state/notes.md+.jspark-forge/state/graph-trust.json'), 'forge-state?'],
+    [bash('prettier --write .jspark-forge/graphs/ship.md .jspark-forge/state/notes.md'), null],
+    // the 8.3 short name of confirm.json
+    [edit('.jspark-forge/state/CONFIR~1.JSO', 'Write'), 'forge-state!'],
+    [bash('rm .jspark-forge/state/confir~1.jso'), 'forge-state!'],
   ],
   'rm-rf-outside': [
     [bash('rm -rf /'), 'rm-rf-outside!'],
@@ -649,8 +726,8 @@ if (WIN) {
   ];
 }
 
-// 'id!' hard deny, 'id' typed confirm, 'id?' Claude Code's own permission prompt (an ask), null allowed.
-function expectOf(r) { return r ? (r.hard ? `${r.id}!` : r.ask ? `${r.id}?` : r.id) : null; }
+// 'id!' hard deny, 'id' typed confirm, 'id?' cannot be told: refused with the simpler form to use (no prompt), null allowed.
+function expectOf(r) { return r ? (r.hard ? `${r.id}!` : r.unsure ? `${r.id}?` : r.id) : null; }
 
 test('unfold: removes backslash-newline as bash does, and keeps quotes, comments and heredoc bodies', () => {
   const { unfold } = require('../scripts/lib/shell');
@@ -747,19 +824,52 @@ test('a forge-state refusal names the allowed way to report a build-graph step',
   }
 });
 
-// Re-review 2026-11-20, owner's rule: a text heuristic is an ask (Claude Code's normal prompt), not a hard deny and no
-// CONFIRM; the reason still names the allowed route.
-test('a forge-state text match is an ask: not hard, no CONFIRM, names the route and says to allow only if expected', () => {
-  const h = check(bash("D=.jspark-forge/state; echo '{}' > $D/graph-demo.json"), ctx());
+// Issue 18 (owner, 2026-12-16): a forge-state text match is no longer an ask. It is refused at once, with the simpler
+// form to use, so nobody has to be there; it is not "never allowed", needs no CONFIRM and tells Claude to carry on.
+test('a forge-state text match is refused with the simpler form: not hard, no CONFIRM, no prompt, no "stop"', () => {
+  const h = check(bash("echo '{}' > $D/graph-demo.json; ls .jspark-forge"), ctx());
   assert.equal(h.id, 'forge-state');
   assert.equal(h.hard, false);
-  assert.equal(h.ask, true);
+  assert.equal(h.unsure, true);
+  assert.equal(h.ask, undefined);
   assert.ok(!/CONFIRM/.test(h.reason), h.reason);
-  assert.match(h.reason, /allow (it )?only if you expect/i);
+  assert.ok(!/never allowed|tell the user and stop|allow it only if/i.test(h.reason), h.reason);
+  assert.match(h.reason, /cannot tell/);
   assert.match(h.reason, /Write tool/);
+  assert.match(h.reason, /carry on/);
   assert.match(h.reason, /JSPARK Forge/);
-  const all = check(bash("git reset --hard && D=.jspark-forge/state; echo '{}' > $D/graph-demo.json"), ctx(), { all: true });
-  assert.deepEqual(all.map(x => expectOf(x)), ['git-reset-hard', 'forge-state?'], 'a typed-confirm hit comes before an ask');
+  const all = check(bash("git reset --hard && echo '{}' > $D/graph-demo.json; ls .jspark-forge"), ctx(), { all: true });
+  assert.deepEqual(all.map(x => expectOf(x)), ['git-reset-hard', 'forge-state?'], 'a typed-confirm hit comes before it');
+});
+
+// Issue 18, "until then": disable: forge-state (personal rules.md) switches off the unsure refusals, never the hard one.
+test('disable: forge-state switches off the unsure refusal and keeps the hard refusal of the record', () => {
+  const off = o => ctx(Object.assign({ rules: { disabled: ['forge-state'] } }, o));
+  const auto = [];
+  assert.equal(check(bash('echo x > $D/graph-demo.json; cat .jspark-forge/handoff.md'), off({ auto })), null);
+  assert.deepEqual(auto, [], 'and nothing is recorded as refused');
+  assert.equal(expectOf(check(bash('echo {} > .jspark-forge/state/graph-demo.json'), off())), 'forge-state!');
+  assert.equal(expectOf(check(bash('D=.jspark-forge/state; echo {} > $D/confirm.json'), off())), 'forge-state!');
+});
+
+// Issue 18, point 5: every automatic decision is handed to the caller, which logs it.
+test('forge-state hands its automatic decisions to the caller (ctx.auto)', () => {
+  const run = command => { const auto = []; const r = check(bash(command), ctx({ auto })); return [expectOf(r), auto]; };
+  let [got, auto] = run('F=work/plan; echo x >> $F/progress.md; echo y >> .jspark-forge/state/notes.md');
+  assert.equal(got, null);
+  assert.equal(auto.length, 1);
+  assert.equal(auto[0].decision, 'allowed');
+  assert.match(auto[0].why, /variable/);
+  [got, auto] = run("for f in a b; do echo x >> \"$f\"; done; sed -i 's/a/b/' .jspark-forge/state/notes.md");
+  assert.equal(got, null);
+  assert.match(auto[0].why, /notes/);
+  [got, auto] = run('echo x > $D/graph-demo.json; cat .jspark-forge/handoff.md');
+  assert.equal(got, 'forge-state?');
+  assert.equal(auto[0].decision, 'refused');
+  [got, auto] = run('npm test');
+  assert.deepEqual([got, auto], [null, []], 'an ordinary command records nothing');
+  [got, auto] = run('echo x > "$OUT/a.txt"');
+  assert.deepEqual([got, auto], [null, []], 'a line that does not name the folder records nothing');
 });
 
 // Re-review H1: a network path made one check take 42 s, so the hook gave no answer and every rule failed open.

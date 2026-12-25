@@ -26,7 +26,7 @@ const CASES = {
     [ps('Get-ChildItem .jspark-forge/state'), null],
     [ps("Set-Content notes/graph-ship.json 'x'"), null],
     // v0.4 review H3 and H1, PowerShell and cmd forms.
-    // re-review 2026-11-20: what only the text shows is an ask ('?')
+    // issue 18: what cannot be told ('?') is refused with the simpler form to use, never asked
     [ps('[IO.File]::WriteAllText(".jspark-forge/state/graph-trust.json","{}")'), 'forge-state?'],
     [ps('[System.IO.File]::WriteAllText((Join-Path .jspark-forge "state\\gr" + "aph-trust.json"),"{}")'), 'forge-state?'],
     [ps('cmd /c "echo {} > .jspark-forge\\state\\graph-trust.json"'), 'forge-state!'],
@@ -34,7 +34,33 @@ const CASES = {
     [ps('Rename-Item -Path .jspark-forge -NewName old'), 'forge-state!'],
     [ps('cd .jspark-forge/state; Set-Content graph-trust.json x'), 'forge-state!'],
     [ps('Set-Location .jspark-forge\\state; Set-Content graph-trust.json x'), 'forge-state!'],
-    [ps('$f=".jspark-forge/state/graph-trust.json"; Set-Content $f x'), 'forge-state?'],
+    [ps('$f=".jspark-forge/state/graph-trust.json"; Set-Content $f x'), 'forge-state!'],
+    [ps("$S = '.jspark-forge\\state'; Set-Content \"$S\\confirm.json\" x"), 'forge-state!'],
+    [ps("$F = 'work/plan'\nAdd-Content \"$F/progress.md\" 'step 8'\n(Get-Content '.jspark-forge\\state\\notes.md') -replace '^Step: .*','Step: 8' | Set-Content '.jspark-forge\\state\\notes.md'"), null],
+    [ps("Get-ChildItem docs | ForEach-Object { Add-Content $_.FullName 'x' }; Add-Content .jspark-forge\\state\\notes.md 'y'"), null],
+    [ps("Add-Content \"$env:OUT\\progress.md\" 'x'; Get-Content .jspark-forge\\handoff.md"), null],
+    [ps("Set-Content \"$d\\graph-demo.json\" '{}'; Get-Content .jspark-forge\\handoff.md"), 'forge-state?'],
+    [ps("$f='docs/a.md'; foreach ($f in '.jspark-forge/state/graph-x.json') { Set-Content $f x }"), 'forge-state?'],
+    [ps("$f='docs/a.md'; $f='.jspark-forge/state/graph-x.json'; Set-Content $f x"), 'forge-state?'],
+    // Review of issue 18 (2026-12-25). H3: a new name is joined to its folder; every path of a comma list counts.
+    [ps("$D = '.jspark-forge\\state'; Rename-Item $D\\tmp.json graph-trust.json"), 'forge-state!'],
+    [ps('Rename-Item .jspark-forge\\state\\tmp.json graph-trust.json'), 'forge-state!'],
+    [ps('Rename-Item .jspark-forge\\state\\tmp.json -NewName confirm.json'), 'forge-state!'],
+    [ps('New-Item -Path .jspark-forge\\state -Name graph-x.json'), 'forge-state!'],
+    [ps('Set-Content -Path work\\x.json,.jspark-forge\\state\\graph-trust.json "{}"'), 'forge-state?'],
+    [ps('Set-Content -Path $D\\x.json,$D\\graph-trust.json "{}"; ls .jspark-forge'), 'forge-state?'],
+    [ps("$G = 'work'; $G, $H = '.jspark-forge/state', 1; Remove-Item $G/graph-trust.json"), 'forge-state?'],
+    [ps('Rename-Item docs\\a.md b.md; Get-Content .jspark-forge\\handoff.md'), null],
+    [ps('Rename-Item .jspark-forge\\state\\report-a.json report-b.json'), null],
+    [ps("Set-Content .jspark-forge\\reports\\a.md $text"), null],
+    [ps("$path = '.jspark-forge\\reports\\s1.md'; Set-Content -Path $path 'x'"), null],
+    [ps('Copy-Item .jspark-forge\\state\\graph-g.json $env:TEMP\\g.json'), null],
+    // second review pass: a link made over the notes file; and what the comma-list rule must leave alone
+    [ps("New-Item -ItemType SymbolicLink -Path .jspark-forge\\state\\notes.md -Target confirm.json -Force; Set-Content .jspark-forge\\state\\notes.md '{}'"), 'forge-state?'],
+    [ps('New-Item -ItemType Directory -Force .jspark-forge\\state'), null],
+    [ps('New-Item -ItemType File -Path .jspark-forge\\state -Name notes.md'), null],
+    [ps("Set-Content work\\p.txt '.jspark-forge/state/graph-demo.json'"), null],
+    [ps("Add-Content .jspark-forge\\state\\notes.md '.jspark-forge/state/graph-demo.json'"), null],
     [ps('Copy-Item graph-trust.json .jspark-forge/state'), 'forge-state!'],
     [ps('Copy-Item x.json -Destination .jspark-forge/state/graph-trust.json'), 'forge-state!'],
     [ps('Set-Content graph-trust.json x', { cwd: path.join(PROJECT, '.jspark-forge', 'state') }), 'forge-state!'],
@@ -297,7 +323,7 @@ if (WIN) {
   ];
 }
 
-const expectOf = r => (r ? (r.hard ? `${r.id}!` : r.ask ? `${r.id}?` : r.id) : null); // '?': an ask
+const expectOf = r => (r ? (r.hard ? `${r.id}!` : r.unsure ? `${r.id}?` : r.id) : null); // '?': cannot be told, refused
 
 for (const [group, cases] of Object.entries(CASES)) {
   for (const [input, want] of cases) {

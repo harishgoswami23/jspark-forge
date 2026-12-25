@@ -161,21 +161,40 @@ test('Claude cannot complete a human step or write the run state', () => {
   }
 });
 
-// Security re-review 2026-11-20, owner's rule: what only the text shows reaches Claude Code's own permission prompt
-// (ask), with no CONFIRM; a resolved target or a hook event run by hand stays a deny; reads pass without a prompt.
-test('PreToolUse: a forge-state text match asks (no CONFIRM), a resolved one denies, a read passes', () => {
+// Issue 18 (2026-12-16): forge-state never raises Claude Code's permission prompt (an unattended session stood still
+// for 6.5 hours on one). What only the text shows is refused at once with the simpler form to use (no CONFIRM); a
+// resolved target or a hook event run by hand stays a hard deny; reads and the notes file pass; each automatic decision
+// is in the log.
+test('PreToolUse: forge-state never asks: an unclear line is refused with the simpler form, the notes pass, both are logged', () => {
   const dir = project({ g: SIMPLE });
   const pre = command => hook(dir, 'PreToolUse', { tool_name: 'Bash', tool_input: { command } });
-  const ask = pre("D=.jspark-forge/state; echo '{}' > $D/graph-g.json");
-  assert.equal(ask.hookSpecificOutput.permissionDecision, 'ask');
-  assert.doesNotMatch(ask.hookSpecificOutput.permissionDecisionReason, /CONFIRM/);
-  assert.match(ask.hookSpecificOutput.permissionDecisionReason, /JSPARK Forge.*allow it only if you expect it/);
-  assert.match(ask.hookSpecificOutput.permissionDecisionReason, /Write tool/);
+  const logText = () => { const d = path.join(dir, '.jspark-forge', 'log'); return fs.readdirSync(d).map(f => fs.readFileSync(path.join(d, f), 'utf8')).join(''); };
+  const unsure = pre("echo '{}' > $D/graph-g.json; ls .jspark-forge");
+  assert.equal(unsure.hookSpecificOutput.permissionDecision, 'deny');
+  assert.doesNotMatch(unsure.hookSpecificOutput.permissionDecisionReason, /CONFIRM|never allowed|tell the user and stop/);
+  assert.match(unsure.hookSpecificOutput.permissionDecisionReason, /JSPARK Forge.*cannot tell/);
+  assert.match(unsure.hookSpecificOutput.permissionDecisionReason, /Write tool/);
+  assert.match(logText(), /AUTO +forge-state refused[^\n]*graph-g\.json/);
+  const notes = pre(`F=work/plan\ncat >> $F/progress.md <<'E'\nstep 8\nE\nsed -i 's/^Step: .*/Step: 8/' "${dir.replace(/\\/g, '/')}/.jspark-forge/state/notes.md"`);
+  assert.ok(!notes || !notes.hookSpecificOutput || !notes.hookSpecificOutput.permissionDecision, JSON.stringify(notes));
+  assert.match(logText(), /AUTO +forge-state allowed[^\n]*progress\.md/);
+  for (const command of ["D=.jspark-forge/state; echo '{}' > $D/graph-g.json", "D=.jspark-forge/state; echo '{}' > $D/confirm.json",
+    "node -e \"require('fs').writeFileSync('.jspark-forge/state/graph-g.json','{}')\"", 'for f in .jspark-forge/state/*.json; do sed -i s/a/b/ "$f"; done']) {
+    const o = pre(command);
+    assert.equal(o.hookSpecificOutput.permissionDecision, 'deny', command);
+  }
+  assert.match(pre("D=.jspark-forge/state; echo '{}' > $D/graph-g.json").hookSpecificOutput.permissionDecisionReason, /never allowed/);
+  const ps = hook(dir, 'PreToolUse', { tool_name: 'PowerShell', tool_input: { command: "$F = 'work/plan'\nAdd-Content \"$F/progress.md\" 'step 8'\nAdd-Content .jspark-forge/state/notes.md 'Step: 8'" } });
+  assert.ok(!ps || !ps.hookSpecificOutput || !ps.hookSpecificOutput.permissionDecision, JSON.stringify(ps));
   assert.equal(pre("echo '{}' > .jspark-forge/state/graph-g.json").hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(pre(`echo '{}' | node "${FORGE.replace(/\\/g, '/')}" \\\n SubagentStart`).hookSpecificOutput.permissionDecision, 'deny');
-  const both = pre("git reset --hard && D=.jspark-forge/state; echo '{}' > $D/graph-g.json");
+  const both = pre("git reset --hard && echo '{}' > $D/graph-g.json; ls .jspark-forge");
   assert.equal(both.hookSpecificOutput.permissionDecision, 'deny', 'a typed-confirm block still denies until CONFIRM');
-  assert.match(both.hookSpecificOutput.permissionDecisionReason, /CONFIRM git-reset-hard/);
+  assert.match(both.hookSpecificOutput.permissionDecisionReason, /cannot tell[\s\S]*CONFIRM git-reset-hard/, 'both are said in one answer');
+  hook(dir, 'UserPromptSubmit', { prompt: 'CONFIRM git-reset-hard' });
+  const still = pre("git reset --hard && echo '{}' > $D/graph-g.json; ls .jspark-forge");
+  assert.equal(still.hookSpecificOutput.permissionDecision, 'deny', 'a CONFIRM for the other block does not let the unclear line through');
+  assert.equal(pre('git reset --hard').hookSpecificOutput.permissionDecision, 'ask', 'and its token was not spent');
   const read = pre('cat .jspark-forge/state/graph-g.json | python -m json.tool');
   assert.ok(!read || !read.hookSpecificOutput || !read.hookSpecificOutput.permissionDecision, JSON.stringify(read));
 });

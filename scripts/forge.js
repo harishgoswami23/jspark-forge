@@ -455,23 +455,26 @@ const handlers = {
       return n ? ['WAIT', `${n} asked`] : null;
     }
     const rules = loadRules(dir);
-    let hits = check(input, blockCtx(dir, rules), { all: true });
+    const bctx = Object.assign(blockCtx(dir, rules), { auto: [] });
+    let hits = check(input, bctx, { all: true });
     // A session-long CONFIRM (guest-quarantine) removes only its own hit: every other block in the same command is
     // still judged (Fable review H2: "npm test && git push --force origin main").
-    const lines = [];
+    // Issue 18: forge-state decides by itself where it used to ask; each such decision is in the log.
+    const lines = bctx.auto.map(a => ['AUTO', `${a.id} ${a.decision} (${a.why}) :: ${String(a.matched || '')}`]);
     for (const id of confirm.SESSION_LONG) {
       if (hits.some(h => h.id === id) && confirm.consume(dir, input.session_id, id)) {
         hits = hits.filter(h => h.id !== id);
         lines.push(['CONFIRM', `${id} used :: ${String((input.tool_input || {}).command || '')}`]);
       }
     }
-    // An ask hit (forge-state's text matches, re-review 2026-11-20) needs no CONFIRM: Claude Code's own permission
-    // prompt decides. It is said alongside any other hit's reason.
-    const asks = hits.filter(h => h.ask);
-    hits = hits.filter(h => !h.ask);
-    const askNote = asks.length ? ` Also: ${asks[0].reason}` : '';
-    if (!hits.length && asks.length) {
-      return { lines: lines.concat([['ASK', `${asks[0].id} :: ${String(asks[0].matched || '')}`]]), out: preTool('ask', asks[0].reason) };
+    // An unsure hit (forge-state's text matches) is refused at once, with the simpler form to use: no CONFIRM and no
+    // permission prompt, so an unattended session never waits on it (issue 18, 2026-12-16). A hard hit in the same
+    // command is said first; a typed-confirm hit is said alongside, and its token is not spent.
+    const unsure = hits.filter(h => h.unsure);
+    hits = hits.filter(h => !h.unsure);
+    if (unsure.length && !(hits[0] && hits[0].hard)) {
+      const also = hits[0] ? ` Also: ${hits[0].reason}` : '';
+      return { lines, out: preTool('deny', `${unsure[0].reason}${also}`) };
     }
     const r = hits[0]; // hard hits first
     if (r) {
@@ -482,7 +485,7 @@ const handlers = {
       const plains = ids.map(id => hits.find(h => h.id === id).plain);
       if (!r.hard && ids.every(id => confirm.has(dir, input.session_id, id))) {
         for (const id of ids) confirm.consume(dir, input.session_id, id);
-        const out = preTool('ask', `JSPARK Forge: you typed ${ids.map(id => `CONFIRM ${id}`).join(' and ')}, so this is allowed once: ${plains.join('; and ')}.${askNote}`);
+        const out = preTool('ask', `JSPARK Forge: you typed ${ids.map(id => `CONFIRM ${id}`).join(' and ')}, so this is allowed once: ${plains.join('; and ')}.`);
         const n = decisionNotes(dir, input); // allowed: the decisions about its files come with it (design-v0.2 1.3)
         if (n) out.hookSpecificOutput.additionalContext = n.text;
         return { lines: lines.concat(ids.map(id => ['CONFIRM', `${id} used :: ${what}`]), n ? [['DECISION', n.ids.join(',')]] : []), out };

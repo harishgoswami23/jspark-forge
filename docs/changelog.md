@@ -250,3 +250,7 @@ be done at the end of our roadmap"; "at least do some research for best in class
 ### Rev 22: v0.8.1, several graphs in one trust message (2026-11-22)
 **What:** `TRUST GRAPH <a> <b> <c>` trusts each named graph (up to 12), all or nothing.
 **Why [owner]:** the owner asked whether trust could be automatic; it cannot (it is the one check before a graph's commands run), so the typing was made shorter instead.
+
+### Rev 23: the record guard decides by itself, no approval window (2026-12-25)
+**What:** the `forge-state` block no longer raises Claude Code's yes/no prompt. A change to the notes file is never refused; a variable set earlier in the same line is resolved; a command it still cannot read is allowed when its target cannot be the record, and otherwise refused at once with the simpler form to use. Each such decision is logged. The hard refusal of changes to `graph-*` and `confirm.json` is unchanged. Built on `dev/forge-state-auto`, not released.
+**Why [owner]:** issue #18: on 2026-12-16 a prompt for a command that only edited the notes file held an unattended session for about 6.5 hours; in one project the rule asked 33 times in a week and refused nothing.

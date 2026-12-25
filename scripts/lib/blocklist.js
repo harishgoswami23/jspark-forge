@@ -26,10 +26,24 @@ function reasonFor(id, plain, hard) {
     : `JSPARK Forge blocked: ${plain}. ${STOP} To allow ${require('./confirm').SESSION_LONG.has(id)
       ? 'these for the rest of this session' : 'it once'}, the user types: CONFIRM ${id}`;
 }
-// ask: Claude Code's own permission prompt, with no CONFIRM (forge-state's text matches; owner's rule 2026-11-20).
-function hit(id, hard, matched, plain, ask = false) {
+// unsure (forge-state's text matches): it cannot be told whether the line changes the record. Issue 18 (owner,
+// 2026-12-16): no approval window, because an unattended session stood still on one for 6.5 hours. The line is refused
+// at once, with the simpler form to use, so Claude corrects it and goes on. Not "never allowed", and no CONFIRM.
+const UNSURE_SAY = 'Nobody has to approve anything: write it in a simpler form and carry on. Use one plain command for each ' +
+  'file it changes, with the path written out (no variable, loop, pipe or inline script for the path), or the Write or ' +
+  'Edit tool. If you were reporting a build-graph step: write its report file with the Write tool, then run the graph ' +
+  'done command that graph next printed, as a command of its own.';
+// (A hook or graph code run by hand, and a path given to the Write or Edit tool, get their own advice.)
+const UNSURE_SAY_HOOK = "Nobody has to approve anything. Do not run JSPARK Forge's hooks or graph code by hand: report a " +
+  'build-graph step by writing its report file with the Write tool, then running the graph done command that graph next ' +
+  'printed, as a command of its own. If this was something else, write it as one plain command that does not load ' +
+  'forge.js or its lib files, and carry on.';
+const UNSURE_SAY_PATH = "Nobody has to approve anything: give the file's plain path inside the project folder (not a network " +
+  'path, and not a short name with ~1 in it) and carry on. The record itself (state/graph-*, state/confirm.json) is written ' +
+  'only by JSPARK Forge.';
+function hit(id, hard, matched, plain, unsure = false, say = UNSURE_SAY) {
   const p = plain || (hard && BUILTINS[id] && BUILTINS[id].hardPlain) || (BUILTINS[id] && BUILTINS[id].plain) || id;
-  if (ask && !hard) return { id, hard: false, ask: true, plain: p, reason: `JSPARK Forge: ${p}. ${FORGE_ROUTE}`, matched };
+  if (unsure && !hard) return { id, hard: false, unsure: true, plain: p, reason: `JSPARK Forge refused this: ${p}. ${say}`, matched };
   return { id, hard: !!hard, plain: p, reason: reasonFor(id, p, hard), matched };
 }
 
@@ -891,7 +905,8 @@ function userHits(text, rules) {
 
 // ---------- forge-state (design-v0.4 1; v0.4 code review H1, H3; security re-review 2026-11-20) ----------
 // JSPARK Forge's own build-graph record (state and trust) is written only by JSPARK Forge. Owner's rule: a false
-// "never allowed" blocks real work and is worse than an extra prompt, so there are two levels.
+// "never allowed" blocks real work, so there are two levels: a hard deny, and "unsure" (refused with the simpler form
+// to use; until issue 18 this was Claude Code's permission prompt).
 // Hard deny, from parsed stages: a change target that resolves (against the command's folder, following cd within the
 // line, and through junctions and links where the folder exists) to this project's own record: its .jspark-forge
 // folder moved or deleted, the state folder, or a graph-* file or confirm.json (the CONFIRM tokens) in it; and running
@@ -899,10 +914,16 @@ function userHits(text, rules) {
 // argument). Third review: \\?\ and \\.\ spellings resolve like the plain path; a network path or the 8.3 short name
 // (JSPARK~1) asks; a recursive copy or an extract into the record folders asks; inline interpreter code that names
 // state/graph- asks unless it only reads; a line that names a graph-*.json file asks when a change target is unknown.
-// Ask (Claude Code's own permission prompt, no CONFIRM), for what only the text shows: when the line or its folder
-// names .jspark-forge, an interpreter or .NET call that writes, a change target in a variable, {} or xargs, a link to
-// the record, or an unknown command naming the state folder; in any line, loading JSPARK Forge's graph or confirm code
-// or giving a script a hook event. Reads, git, commit messages and the plugin's own CLI commands never ask.
+// Unsure, for what only the text shows: when the line or its folder names .jspark-forge, an interpreter or .NET call
+// that writes, a change target that cannot be told (a variable, {} or xargs), a link to the record, or an unknown
+// command naming a record file; in any line, loading JSPARK Forge's graph or confirm code or giving a script a hook
+// event. Reads, git, commit messages and the plugin's own CLI commands are never unsure.
+// Issue 18 (2026-12-16): an unsure line is no longer asked about (Claude Code's permission prompt stopped unattended
+// sessions). The rule decides by itself: (1) the notes file (state/notes.md) never makes a line unsure; (2) a variable
+// set once, earlier in the same line, to a plain value is resolved, so its target is judged like a written-out path
+// (the record: hard deny); (3) a target that still cannot be told is allowed when its file name cannot be the record
+// ("$OUT/progress.md"), and otherwise the line is refused at once with the simpler form to use (hit(..., unsure)).
+// Every such decision is handed to the caller in ctx.auto, which logs it.
 // Resolution shares a 500 ms budget and never touches a network path, so no path can hold up the other rules
 // (re-review H1); past the budget, targets are judged by their text.
 const fsMod = require('fs');
@@ -912,7 +933,94 @@ const SHORT_NAME = /(^|[\s'"\\/=(;])\.?jspark~\d/i;
 const SHORT_SEG = /(^|[\\/])\.?jspark~\d/i;
 const GRAPH_JSON = /graph-[\w*?-]*\.json/i;
 // The record files in state: graph-* (build graphs, trust) and confirm.json (the CONFIRM tokens, scripts/lib/confirm.js).
-const RECORD_FILE = /^(graph-|confirm\.json$)/i;
+// (confir~1.jso: the 8.3 short name Windows may give confirm.json.)
+const RECORD_FILE = /^(graph-|confirm\.json$|confir~\d+\.jso$)/i;
+// Issue 18: the last part of a path that could be the record or one of its folders. A path that ends in any other
+// plain name cannot be the record, whatever variable stands in front of it.
+const RECORD_NAME = /^(graph-|confirm\.json$|confir~\d|state$|\.jspark-forge$|\.?jspark~\d)/i;
+function lastCanBeRecord(t, minParts = 2) {
+  const parts = String(t).split(/[\\/]/);
+  const last = parts[parts.length - 1];
+  if (parts.length < minParts || parts.includes('..') || !last || /[$`%{}()*?[\]'"]/.test(last)) return true;
+  const name = last.replace(/:.*$/, '').replace(/[. ]+$/, ''); // as Windows reads it: no ":stream", no trailing dots
+  return !name || name === '.' || RECORD_NAME.test(name) || /~\d/.test(name); // ~1: any 8.3 short name (GR4F2A~1.JSO)
+}
+const WHY_VAR = 'a variable set earlier in the same line was resolved';
+const WHY_NAME = 'a variable path whose file name cannot be the record';
+const WHY_NOTES = 'the notes file is not part of the record';
+const WHY_WORDS = 'the files it names are not part of the record';
+const why = (ctx, text) => { if (ctx.forgeVars) ctx.forgeVars.why.add(text); };
+const forgeMentions = t => (String(t).match(/\.jspark-forge/gi) || []).length;
+// Issue 18, point 2: variables. ctx.forgeVars = { map: name -> value (null: cannot be told), raw, ps, why, own: name ->
+// how often its written value names .jspark-forge, notesUses: name -> how often it stood in a notes-file target }.
+// A value counts only when the name is set once in the whole line, in a statement of its own that always runs (nothing
+// but plain statements before it: no "&&", "(", "if", loop or function), to plain text: one word, no pattern, no option
+// (review 2026-12-25: 'FILES="a.txt .jspark-forge/state/graph-x.json"; rm $FILES' is two paths, not one).
+const NOT_PLAIN_BEFORE = /[(){}&|`]|\b(if|then|else|elif|while|until|for|do|case|function|select|foreach|switch|try|catch|param)\b/i;
+// A name can be set where we cannot see: eval, a sourced file, printf -v, read, declare and the like.
+const SETS_ELSEWHERE = /\b(eval|source|iex|invoke-expression|read|mapfile|readarray|getopts|declare|typeset|let)\b|\bprintf\s+-v|(^|[;&|\n({])\s*\.\s+\S/i;
+const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function setOnce(v, name, value) {
+  const n = escRe(name);
+  // bash: with line continuations joined, as bash reads the line (once, and only for a line that sets a variable)
+  if (!v.ps && !v.unfolded) { v.raw = shell.unfold(v.raw); v.unfolded = true; }
+  if (SETS_ELSEWHERE.test(v.raw)) return false;
+  // the name as a bare word (a flag such as "-f" or "-Path" is not one)
+  const bareRe = new RegExp(`(?<![\\w$])(?<!\\$\\{)(?<!(?:^|\\s)-)${n}(?!\\w)`, v.ps ? 'gi' : 'g');
+  const bare = (v.raw.match(bareRe) || []).length;
+  if (!v.ps) {
+    if (bare !== 1) return false; // bash: the assignment itself, and no read, for, unset, export or second assignment
+    const at = v.raw.search(bareRe);
+    if (NOT_PLAIN_BEFORE.test(v.raw.slice(0, at))) return false;
+    const m = new RegExp(`^${n}=(?:"[^"]*"|'[^']*'|\\\\.|[^\\s;&|()<>])*[ \\t]*([^]{0,2})`).exec(v.raw.slice(at));
+    return !!m && !/^(&(?!&)|[|)])/.test(m[1]); // "D=work &" and "D=work | x" set nothing here
+  }
+  // PowerShell: one assignment ("$a, $b = ..." counts as one too), of a quoted text that ends the statement (a bare
+  // word after "=" is a command whose output we cannot know)
+  const sets = (v.raw.match(new RegExp(`\\$${n}\\s*(=(?!=)|[-+*/%]=|\\+\\+|--|,|\\s+in\\b)|,\\s*\\$${n}(?!\\w)`, 'gi')) || []).length;
+  if (bare !== 0 || sets !== 1) return false;
+  const m = new RegExp(`\\$${n}\\s*=\\s*(['"])${escRe(value)}\\1[ \\t]*([^]?)`, 'i').exec(v.raw);
+  return !!m && /^[;\r\n]?$/.test(m[2]) && !NOT_PLAIN_BEFORE.test(v.raw.slice(0, m.index));
+}
+// used: the names that were replaced are added to it.
+function substVars(t, ctx, used) {
+  const v = ctx.forgeVars;
+  if (!v || !v.map.size || !String(t).includes('$')) return t;
+  return String(t).replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (m, a, b, at, all) => {
+    if (v.ps && all[at + m.length] === ':') return m; // $env:NAME, $script:name
+    const key = v.ps ? (a || b).toLowerCase() : (a || b);
+    const val = v.map.get(key);
+    if (typeof val !== 'string') return m;
+    v.why.add(WHY_VAR);
+    if (used) used.push(key);
+    return val;
+  });
+}
+function setVar(ctx, name, value, cwd) {
+  const v = ctx.forgeVars;
+  if (!v) return false;
+  const key = v.ps ? name.toLowerCase() : name;
+  const used = [];
+  const written = substVars(value, ctx, used);
+  const val = expandKnown(written, cwd, ctx); // "$PWD/.jspark-forge/state/notes.md"
+  const plain = !v.map.has(key) && val.length <= 400 && !/[$`%]/.test(val) && !/^[~-]/.test(written) && !/[\s*?[\]]/.test(written)
+    && setOnce(v, name, value);
+  v.map.set(key, plain ? val : null);
+  v.own.set(key, plain && !used.length ? forgeMentions(value) : 0);
+  return plain;
+}
+// The assignments a stage makes when it does nothing else: [[name, value]]. Bash "F=work/plan" (every word an
+// assignment, no pipe, no redirect, no $( )); PowerShell "$F = 'work/plan'".
+function assignsOf(stage, pl, ps) {
+  if (pl.length !== 1 || stage.redirects.length || (stage.subs || []).length || !stage.words.length) return [];
+  const w = stage.words;
+  if (!ps) return w.every(x => /^[A-Za-z_]\w*=/.test(x)) ? w.map(x => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]) : [];
+  let m;
+  if (w.length === 1 && (m = /^\$([A-Za-z_]\w*)=(?!=)([\s\S]*)$/.exec(w[0]))) return [[m[1], m[2]]];
+  if (w.length === 3 && w[1] === '=' && (m = /^\$([A-Za-z_]\w*)$/.exec(w[0]))) return [[m[1], w[2]]];
+  if (w.length === 2 && (m = /^\$([A-Za-z_]\w*)=$/.exec(w[0]))) return [[m[1], w[1]]];
+  return [];
+}
 // Inline code that names the record (M2) asks whatever its verbs, unless it is clearly a pure read.
 const RECORD_CODE = /state(\\{1,4}|\/{1,4}|['"]\s{0,3},\s{0,3}['"])(graph-|confirm\.json)/i;
 const CODE_CHANGES = /cp(Sync)?\s{0,5}\(|\bcp\b|\bopen(Sync)?\s{0,5}\([^)]{0,300}?(O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|['"]\+)|link|touch|system|exec|spawn|popen|subprocess|shell\s{0,3}=|file_put_contents|fopen|fwrite|fputs|inplace|sponge|\bmv\b/i;
@@ -951,9 +1059,9 @@ const LOADER = /require\s{0,5}\(|import\s{0,5}\(|\bimport\b[^;\n]{0,200}?\bfrom\
 const FORGE_CODE = /lib[\\/]{1,4}(graph-run|confirm)\b|\bforge\.js\b|[\\/'"]forge['"]|CLAUDE_PLUGIN_ROOT/i;
 const HOOK_RUN_PLAIN = "this runs JSPARK Forge's own hooks or graph code by hand, which only Claude Code does: report a step with " +
   'forge.js graph done; the user trusts a graph or completes a human step by typing TRUST GRAPH <name> or DONE <step>';
-const HOOK_ASK_PLAIN = "this may run JSPARK Forge's own hooks or graph code by hand, which only Claude Code does (a step is " +
-  'reported with forge.js graph done; the user trusts a graph or completes a human step by typing TRUST GRAPH <name> or ' +
-  'DONE <step>); allow it only if you expect it';
+const HOOK_ASK_PLAIN = "it cannot tell whether this runs JSPARK Forge's own hooks or graph code by hand, which only Claude Code " +
+  'does (a step is reported with forge.js graph done; the user trusts a graph or completes a human step by typing ' +
+  'TRUST GRAPH <name> or DONE <step>)';
 const hookText = t => HOOK_BY_NAME.test(t) || HOOK_BY_VAR.test(t) || (LOADS_JS.test(t) && LOADER.test(t) && FORGE_CODE.test(t));
 
 // A path as compared: resolved, forward slashes, lower case on Windows, where trailing dots and spaces and a
@@ -1087,22 +1195,52 @@ function forgeTarget(p, cwd, ctx, literal = false) {
   if (!literal) t = t.replace(/^["']|["']$/g, '');
   if (!t) return null;
   if (!literal) {
-    t = expandKnown(t, cwd, ctx);
-    if (/[$`%]|\{[^{}]{0,200}\}/.test(t)) return 'unknown'; // a variable, find's {} or a {a,b} brace expansion
-    if (t.includes('(')) return 'unknown'; // a PowerShell expression: (Join-Path ...), (Get-Item ...).FullName (M1)
+    t = expandKnown(substVars(t, ctx), cwd, ctx);
+    // a variable, find's {} or a {a,b} brace expansion; a PowerShell expression: (Join-Path ...), (Get-Item ...).FullName (M1)
+    if (/[$`%]|\{[^{}]{0,200}\}/.test(t) || t.includes('(')) {
+      if (lastCanBeRecord(t)) return 'unknown';
+      why(ctx, WHY_NAME); // "$OUT/progress.md": whatever $OUT is, the file is not the record (issue 18)
+      return null;
+    }
   }
   t = localSpelling(t);
-  if (cwd === null && !path.isAbsolute(toFs(t))) return 'unknown';
+  if (cwd === null && !path.isAbsolute(toFs(t))) {
+    if (lastCanBeRecord(t, 1)) return 'unknown';
+    why(ctx, WHY_NAME);
+    return null;
+  }
   const f = forgeInfo(ctx);
   const abs = path.resolve(toFs(cwd === null ? ctx.projectDir : cwd), toFs(t));
   const k = recordLevel(recKey(abs), f);
   if (k) return k;
+  // A name with ~1 in the state folder may be the 8.3 short name of a record file (GR4F2A~1.JSO): it cannot be told.
+  if (/~\d/.test(path.basename(abs)) && f.roots.some(({ S }) => recKey(abs).startsWith(`${S}/`))) return 'unknown';
   // A network path is never looked up; one that names .jspark-forge (or its short name) is unknown (L2).
-  if (NET_PATH.test(t)) return FORGE_NAME.test(t) || SHORT_SEG.test(t) ? 'unknown' : null;
+  if (NET_PATH.test(t)) return (FORGE_NAME.test(t) || SHORT_SEG.test(t)) && lastCanBeRecord(t, 1) ? 'unknown' : null;
   if (!literal && GLOB.test(t)) return forgeGlob(t, abs, f);
   const real = realOf(abs, f);
   const level = real === abs ? null : recordLevel(recKey(real), f);
-  return level || (SHORT_SEG.test(t) ? 'unknown' : null); // JSPARK~1: the folder's 8.3 short name (L2)
+  return level || (SHORT_SEG.test(t) && lastCanBeRecord(t, 1) ? 'unknown' : null); // JSPARK~1: the folder's 8.3 short name (L2)
+}
+// Issue 18, point 1: a change target that is this project's notes file (state/notes.md), which Claude is asked to keep.
+function isNotesTarget(p, cwd, ctx, used) {
+  let t = String(p || '').trim().replace(/^["']|["']$/g, '');
+  if (!t) return false;
+  t = localSpelling(expandKnown(substVars(t, ctx, used), cwd, ctx));
+  if (/[$`%(){}*?[\]]/.test(t) || NET_PATH.test(t) || (cwd === null && !path.isAbsolute(toFs(t)))) return false;
+  const f = forgeInfo(ctx);
+  const abs = path.resolve(toFs(cwd === null ? ctx.projectDir : cwd), toFs(t));
+  const is = k => f.roots.some(({ S }) => k === `${S}/notes.md`);
+  return is(recKey(abs)) || is(recKey(realOf(abs, f)));
+}
+// A written-out path in this project's state folder (or one that cannot be told).
+function inStateDir(p, cwd, ctx) {
+  const t = localSpelling(expandKnown(substVars(String(p || '').trim(), ctx), cwd, ctx));
+  if (!t || /[$`%(){}*?[\]]/.test(t) || NET_PATH.test(t) || SHORT_SEG.test(t) || (cwd === null && !path.isAbsolute(toFs(t)))) return true;
+  const f = forgeInfo(ctx);
+  const abs = path.resolve(toFs(cwd === null ? ctx.projectDir : cwd), toFs(t));
+  const within = k => f.roots.some(({ S }) => k === S || k.startsWith(`${S}/`));
+  return within(recKey(abs)) || within(recKey(realOf(abs, f)));
 }
 const inForgeDir = (cwd, ctx) => {
   if (!cwd) return false;
@@ -1289,11 +1427,15 @@ function forgeScan(raw, cwd, ctx, depth, dialect, acc) {
       let stage = pl[idx];
       // PowerShell "$x = <command>": the command after the =
       if (ps && stage.words.length > 2 && /^\$/.test(stage.words[0]) && stage.words[1] === '=') stage = Object.assign({}, stage, { words: stage.words.slice(2) });
+      // Issue 18: "F=work/plan" or "$F = 'work/plan'" sets a variable that later targets are resolved with. (In
+      // PowerShell a quoted text after "=" is a value, not a command, so the stage ends there.)
+      const sets = assignsOf(pl[idx], pl, ps).map(([name, value]) => setVar(ctx, name, value, here));
+      if (ps && sets.length && sets.every(Boolean)) continue;
       const c = shell.command(stage.words);
       if (c && CD.has(c.cmd)) {
-        const to = c.args.filter(a => !a.startsWith('-'))[0];
+        const to = c.args.filter(a => a === '-' || !a.startsWith('-'))[0]; // "cd -": the folder before, which we cannot know
         if (to === undefined) { here = ctx.home; continue; }
-        let t = expandKnown(ps ? psPath(to) : to, here, ctx).replace(/^~(?=[\\/]|$)/, () => ctx.home);
+        let t = expandKnown(substVars(ps ? psPath(to) : to, ctx), here, ctx).replace(/^~(?=[\\/]|$)/, () => ctx.home);
         if (t === '-' || /[$`%]/.test(t) || (here === null && !path.isAbsolute(toFs(t)))) here = null;
         else here = path.resolve(toFs(here === null ? ctx.projectDir : here), toFs(t));
         continue;
@@ -1305,12 +1447,55 @@ function forgeScan(raw, cwd, ctx, depth, dialect, acc) {
         else if (k === 'unknown') acc.unknownTarget = true;
       };
       const T = forgeStageTargets(stage, dialect, here === null ? ctx.projectDir : here);
-      for (const p of T.paths) judge(forgeTarget(p, here, ctx));
+      // The notes file as a change target: its mention of .jspark-forge does not make the line unsure (issue 18). A
+      // variable that stood in it is counted, so that its value's mention is forgiven only if it is used nowhere else.
+      const notes = p => {
+        const used = [];
+        if (!(FORGE_NAME.test(String(p)) || String(p).includes('$')) || !isNotesTarget(p, here, ctx, used)) return;
+        acc.notes = (acc.notes || 0) + forgeMentions(p);
+        const n = ctx.forgeVars.notesUses;
+        for (const k of used) n.set(k, (n.get(k) || 0) + 1);
+      };
+      for (const p of T.paths) { judge(forgeTarget(p, here, ctx)); notes(p); }
+      if (ps && c) { // review 2026-12-25 (H3)
+        // Rename-Item <item> <new name> and New-Item -Path <folder> -Name <name>: the name is joined to its folder.
+        const rename = /^(rename-item|ren|rni)$/.test(c.cmd);
+        if (rename || /^(new-item|ni)$/.test(c.cmd)) {
+          const pos = [], opt = {};
+          for (let i = 0; i < c.args.length; i++) {
+            const a = c.args[i];
+            if (/^-(newname|name|path|literalpath|lp)$/i.test(a)) { opt[a.slice(1).toLowerCase()] = c.args[++i]; continue; }
+            if (/^-(itemtype|type|value|target)$/i.test(a)) { i++; continue; }
+            if (!a.startsWith('-')) pos.push(a);
+          }
+          const item = opt.path || opt.literalpath || opt.lp || pos.shift();
+          const name = rename ? (opt.newname || pos.shift()) : opt.name;
+          if (item && name) {
+            const dir = rename ? psPath(String(item)).replace(/[\\/]?[^\\/]*$/, '') || '.' : psPath(String(item));
+            judge(forgeTarget(`${dir}/${psPath(String(name))}`, here, ctx));
+          }
+        }
+        // A comma list gives a writer several paths, and only the first is read as its target: a later member of the
+        // list (a word that follows a comma in the line) that is, or could be, the record makes the line unsure. The
+        // text to write is not a path. (A copy's or a move's words are judged above, both ends.)
+        if (PS_PIPED.has(c.cmd) && !/^(copy-item|cp|copy|cpi|move-item|mv|move|tee|tee-object|new-item|ni)$/.test(c.cmd)) {
+          for (const a of c.args) {
+            if (a.startsWith('-') || a.includes('(') || !/[\\/]/.test(a)) continue;
+            if (!new RegExp(`,\\s*['"]?${escRe(a)}`).test(raw)) continue;
+            const k = forgeTarget(psPath(a), here, ctx);
+            if (k === 'file' || k === 'unknown' || (k === 'folder' && !safeFolder)) acc.unknownTarget = true;
+          }
+        }
+      }
       if (written.length < 50) for (const r of redirectsOf(stage, dialect)) written.push([String(r), here]);
       for (const cp of T.copies) {
+        notes(cp.dest);
         const k = forgeTarget(cp.dest, here, ctx);
         if (k !== 'folder') { judge(k); continue; }
-        for (const s of cp.srcs) judge(/[$`%]|\{\}/.test(s) ? 'unknown' : forgeTarget(path.join(String(cp.dest), path.basename(toFs(s))), here, ctx));
+        for (const s0 of cp.srcs) {
+          const s = substVars(String(s0), ctx);
+          judge(/[$`%]|\{\}/.test(s) ? 'unknown' : forgeTarget(path.join(String(cp.dest), path.basename(toFs(s))), here, ctx));
+        }
         // A folder copied recursively into the record folder writes what is inside it (third review L3).
         if (cp.recursive && (cp.whole || cp.srcs.some(s => !/\.[A-Za-z0-9]{1,8}$/.test(path.basename(toFs(s)))))) acc.unknownTarget = true;
       }
@@ -1368,29 +1553,62 @@ function forgeScan(raw, cwd, ctx, depth, dialect, acc) {
       }
       if (hookText(text)) acc.hookAsk = true;
       if ((/^(ln|mklink)$/.test(c.cmd) || (/^(new-item|ni)$/.test(c.cmd) && c.args.some(a => /^(symboliclink|junction|hardlink)$/i.test(a))))
-        && FORGE_NAME.test(text)) acc.unknownTarget = true; // a link to the record: what is written through it later is not seen
+        && FORGE_NAME.test(text)) acc.unknownTarget = acc.noForgive = true; // a link to the record: what is written through it later is not seen (also a link made over the notes file)
       if (KNOWN_CHANGERS.has(c.cmd)) continue;
       // Redirect targets are resolved above, so only the words count ("date > .jspark-forge/state/note.txt": L7).
       const words = stage.words.join(' ');
-      if (FORGE_NAME.test(words) && (c.cmd === 'find' || /\bstate\b|graph-/i.test(words))) acc.unknownCmd = true;
+      if (FORGE_NAME.test(words) && (c.cmd === 'find' || /\bstate\b|graph-/i.test(words))) {
+        // Issue 18: each word that names the folder is judged as a path ("--out=<path>" by its path); the command is
+        // unsure only when one of them is, or could be, the record ("prettier --write .jspark-forge/state/notes.md" is not).
+        // Review 2026-12-25 (H2): only a word that is one clean path can be judged so. A command text ("rm <record>"
+        // given to watch, su -c, ssh), key=path, a list, a mount (a:b) or "-o<path>" stays unsure.
+        const named = c.args.filter(a => FORGE_NAME.test(a)).map(a => a.replace(/^-{1,2}[\w-]+[=:]/, ''));
+        const clean = a => !/[\s=,;@'"`|<>]/.test(a) && !/^-/.test(a) && !a.replace(/^[a-zA-Z]:(?=[\\/])/, '').includes(':');
+        // Second pass (N4): and only the notes file, or a path outside the state folder ("rename tmp graph-trust
+        // .jspark-forge/state/tmp.json" makes a record file out of another file there).
+        const safe = a => clean(a) && forgeTarget(a, here, ctx) === null && (isNotesTarget(a, here, ctx) || !inStateDir(a, here, ctx));
+        if (c.cmd === 'find' || !named.length || !named.map(a => (ps ? psPath(a) : a)).every(safe)) acc.unknownCmd = true;
+        else why(ctx, WHY_WORDS);
+      }
     }
   }
 }
-// The forge-state hit for a shell command line: [hard], [ask] or [].
+// The forge-state hit for a shell command line: [hard], [unsure] or [].
 function forgeHits(raw, cwd, ctx, dialect) {
   const acc = { hard: null };
+  ctx.forgeVars = { map: new Map(), raw, ps: dialect === 'ps', why: new Set(), own: new Map(), notesUses: new Map() };
   forgeScan(raw, cwd, ctx, 0, dialect, acc);
   if (acc.hard) return [acc.hard];
-  if (acc.hookAsk) return [hit('forge-state', false, raw, HOOK_ASK_PLAIN, true)];
+  // Issue 18, point 5: each automatic decision is handed to the caller (the hook logs it).
+  const auto = (decision, text) => { if (Array.isArray(ctx.auto) && !ctx.forgeOff) ctx.auto.push({ id: 'forge-state', decision, why: text, matched: raw }); };
+  const refused = h => { auto('refused', 'it cannot be told whether this changes the record'); return [h]; };
+  if (acc.hookAsk) return refused(hit('forge-state', false, raw, HOOK_ASK_PLAIN, true, UNSURE_SAY_HOOK));
   if (DOTNET_IO.test(raw) && WRITES_TEXT.test(raw)) acc.codeWrites = true;
   if (dialect === 'ps' && /\)\s{0,3}\.(Delete|MoveTo|CopyTo|Encrypt|Create(Text)?|AppendText|OpenWrite)\s{0,3}\(/i.test(raw)) acc.codeWrites = true;
-  const ask = () => [hit('forge-state', false, raw, null, true)];
+  const ask = () => refused(hit('forge-state', false, raw, null, true));
   if (acc.recordCode) return ask();
-  const named = FORGE_NAME.test(raw) || SHORT_NAME.test(raw) || inForgeDir(cwd, ctx);
-  if (named && (acc.unknownTarget || acc.codeWrites || acc.unknownCmd)) return ask();
+  const unclear = acc.unknownTarget || acc.codeWrites || acc.unknownCmd;
+  const inDir = SHORT_NAME.test(raw) || inForgeDir(cwd, ctx);
+  const mentions = forgeMentions(raw);
+  // The notes file as a change target does not count as naming the folder (issue 18, point 1); any other mention does.
+  // A variable that holds the notes path is forgiven too, when every use of it in the line is such a target
+  // ('N=<notes>; date >> $N' yes; with 'mv "$(dirname $N)" x' beside it, no). Bash's $_ repeats the last argument of
+  // the command before, which may be the notes path, so a line that uses it forgives nothing.
+  let forgiven = acc.notes || 0;
+  const v = ctx.forgeVars;
+  for (const [k, n] of v.notesUses) {
+    const uses = (raw.match(new RegExp(`\\$\\{?[#!]?${escRe(k)}(?!\\w)`, v.ps ? 'gi' : 'g')) || []).length; // $N, ${N}, ${N%/*}, ${#N}
+    if (uses === n) forgiven += v.own.get(k) || 0;
+  }
+  if ((dialect !== 'ps' && /\$\{?_(?!\w)/.test(raw)) || acc.noForgive) forgiven = 0;
+  const named = inDir || mentions > forgiven;
+  if (named && unclear) return ask();
   // A line that names a graph-*.json file but not the folder ("find . -name graph-demo.json -exec sed -i ... {} +"):
-  // only a change target we cannot see asks (third review M3).
+  // only a change target we cannot see is unsure (third review M3).
   if (acc.unknownTarget && GRAPH_JSON.test(raw)) return ask();
+  const whys = ctx.forgeVars.why;
+  if (unclear && !named && mentions) whys.add(WHY_NOTES);
+  if ((inDir || mentions) && whys.size) auto('allowed', [...whys].join('; '));
   return [];
 }
 
@@ -1412,7 +1630,8 @@ function check(input, ctx, opts = {}) {
     const ti = input.tool_input || {};
     const cwd = input.cwd || ctx.projectDir;
     const disabled = new Set((ctx.rules && ctx.rules.disabled) || []);
-    ctx = Object.assign({}, ctx, { roRoots: readonlyRoots(ctx), budget: { calls: 0 }, dbEnv: {}, forgeInfo: null });
+    ctx = Object.assign({}, ctx, { roRoots: readonlyRoots(ctx), budget: { calls: 0 }, dbEnv: {}, forgeInfo: null, forgeVars: null,
+      forgeOff: disabled.has('forge-state') });
     let hits = [];
     if (tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') {
       const p = ti.file_path || ti.notebook_path || '';
@@ -1421,7 +1640,10 @@ function check(input, ctx, opts = {}) {
       if (root) hits.push(readonlyHit(root, p));
       const k = forgeTarget(p, cwd, ctx, true);
       if (k === 'file' || k === 'folder') hits.push(hit('forge-state', true, p));
-      else if (k === 'unknown') hits.push(hit('forge-state', false, p, null, true)); // a network path or JSPARK~1 (L2)
+      else if (k === 'unknown') { // a network path or JSPARK~1 that could be the record (L2): refused, not asked (issue 18)
+        hits.push(hit('forge-state', false, p, null, true, UNSURE_SAY_PATH));
+        if (Array.isArray(ctx.auto) && !ctx.forgeOff) ctx.auto.push({ id: 'forge-state', decision: 'refused', why: 'it cannot be told whether this path is the record', matched: p });
+      }
     } else if (tool === 'Bash' || tool === 'PowerShell') {
       const raw = String(ti.command || '');
       const dialect = tool === 'PowerShell' ? 'ps' : 'bash';
@@ -1445,10 +1667,10 @@ function check(input, ctx, opts = {}) {
     hits = hits.filter(h => !disabled.has(h.id) || (h.hard && BUILTINS[h.id]));
     // sql-destroy (DROP / TRUNCATE / DELETE without WHERE) already holds the statement: one CONFIRM, not two.
     if (hits.some(h => h.id === 'sql-destroy')) hits = hits.filter(h => h.id !== 'db-write');
-    // Order: hard denies, then typed confirms, then asks.
-    if (opts.all) return hits.filter(h => h.hard).concat(hits.filter(h => !h.hard && !h.ask), hits.filter(h => h.ask));
+    // Order: hard denies, then typed confirms, then the unsure ones.
+    if (opts.all) return hits.filter(h => h.hard).concat(hits.filter(h => !h.hard && !h.unsure), hits.filter(h => h.unsure));
     if (!hits.length) return null;
-    return hits.find(h => h.hard) || hits.find(h => !h.ask) || hits[0];
+    return hits.find(h => h.hard) || hits.find(h => !h.unsure) || hits[0];
   } catch {
     return opts.all ? [] : null; // fail open, in the shape the caller expects (Fable verification N8)
   }
