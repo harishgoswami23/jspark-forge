@@ -35,7 +35,10 @@ stop.
    - Give `graph next` a 10-minute limit: it makes the working copies and runs their installs.
    - When several hand-outs are printed together, dispatch all of them in one message, so the builders work at the same
      time.
-   - Each builder works only in the working copy its hand-out names, and commits there, never in the main copy. Put
+   - Each builder works only in the working copy its hand-out names, and commits there, never in the main copy.
+     Tell each builder: inside a working copy JSPARK Forge refuses a command it cannot read clearly (a `node -e` or
+     `python -c` string that writes files, a delete or write through a variable, files piped into a delete); use the
+     edit tools and plain commands instead. Put
      the folder, the branch and the hand-out's other lines in the helper's prompt, word for word.
    - The steps of the build graph are `build-<track>` and `fix-build-<track>`, `install`, `tests`, `fix-tests`,
      `review`, `fix-review`, `tests-final`, `fix-tests-final`, `review-2`, `app` and `fix-app`. Tracks that start

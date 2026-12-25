@@ -886,7 +886,10 @@ says so.
 
 **Hooks inside a working copy.** The block list, read-only folders and the decisions shown before an edit apply to a
 file under `.jspark-forge/worktrees/<x>/` as to the same path in the main copy. The limit: the guard on JSPARK Forge's
-own record is a text check, and a command it cannot read clearly is refused.
+own record is a text check, and a command it cannot read clearly is refused, both when it names a working copy and
+when it runs from inside one: a code string that writes, a change whose target cannot be told, files fed into a delete.
+There is no exemption for working copies in the record guard [review 2026-12-25: an exemption let seven computed-path
+commands through].
 
 **Board.** One static page, `.jspark-forge/board.html`, rewritten on every change of a graph's record, reloading every
 5 seconds, with no server and no script. It shows only what the record says: every make run (until `make stop`) with

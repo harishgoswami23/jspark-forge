@@ -540,7 +540,9 @@ your browser and prints its path.
   evidence that a helper of the right kind ran.
 - The block list, and the decisions shown before an edit, apply to a file in a working copy as in the main one. An
   `install` or `start` command the block list holds is not run. One limit: the guard on JSPARK Forge's own record is a
-  text check, and a command it cannot read clearly is refused.
+  text check, and a command it cannot read clearly is refused. So a builder in a working copy cannot use a
+  code one-liner that writes files (`node -e`, `python -c`), a delete or write whose target is a variable, or files piped
+  into a delete (`xargs rm`, `| Remove-Item`); plain commands (`npm test`, `git commit`, `rm <file>`) and the edit tools work.
 
 **Asked for**, not enforced:
 
