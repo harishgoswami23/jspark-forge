@@ -1,6 +1,8 @@
 'use strict';
 // Valid findings files for the expert team's tests; `over` breaks one thing at a time.
-const { LETTERS, STAGE_LETTER } = require('../../scripts/lib/findings');
+const fs = require('node:fs');
+const path = require('node:path');
+const { LETTERS, STAGE_LETTER, file } = require('../../scripts/lib/findings');
 
 // `where` has no line number, so no project has to hold the file.
 const finding = (expert, stage, n, over) => ({
@@ -37,4 +39,17 @@ function openFile(lists, stateOf = () => 'fixed') {
   return { expert: 'lead', stage: 'verify', verdict: 'checked again', findings };
 }
 
-module.exports = { finding, expertFile, leadFile, openFile };
+// Writes the expert files and merged lists of the team that the run does not have yet: empty ones, and a list merged from
+// the expert files that are there. A run in which a list is missing is not done.
+function fill(dir, name, team) {
+  const put = (base, value) => {
+    const to = file(dir, name, base);
+    if (!fs.existsSync(to)) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, JSON.stringify(value)); }
+    return JSON.parse(fs.readFileSync(to, 'utf8'));
+  };
+  for (const [stage, experts] of Object.entries(team.stages)) {
+    if (experts.length) put(stage, leadFile(stage, experts.map(e => put(`${stage}-${e}`, expertFile(e, stage)))));
+  }
+}
+
+module.exports = { finding, expertFile, leadFile, openFile, fill };

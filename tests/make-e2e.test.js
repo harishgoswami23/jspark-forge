@@ -263,7 +263,7 @@ test('a library: qa and product only in use, no app-final; suggestions stay out 
         const kept = [medium, cache];
         return { ...usual, findings: kept, order: kept.map(f => f.id), out_of_scope: ['REV-C1: not asked for'] };
       }
-      const kept = [high, { ...medium, severity: 'low', why_lower: 'no proof' }];
+      const kept = [high, { ...medium, severity: 'low', why_lower: 'no proof was given' }];
       return { ...usual, findings: kept, order: kept.map(f => f.id), out_of_scope: ['PERF-C1: the idea asks for no cache'] };
     }
     if (stage === 'verify') {

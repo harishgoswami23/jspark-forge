@@ -75,7 +75,7 @@ test('where: a file with a line that is not in the project is refused; an addres
   bad(one({ where: 'src/gone.js:7 (the query)' }), /finding SEC-C1: "where" names src\/gone\.js, which is not in the project\./);
   const none = { ...CODE_SEC, exists: p => assert.fail(`looked up ${p}`) };
   for (const where of ['http://127.0.0.1:3000/notes/2', '127.0.0.1:3000', 'localhost:3000/notes', 'example.test:8080/x',
-    '/notes:2', 'the sign-in page', 'src/gone.js', 'C:\\app\\a.js:1']) ok(one({ where }), none);
+    '/notes:2', '/notes/2', '/api/data.json', 'the sign-in page', 'src/gone.js']) ok(one({ where }), none);
 });
 
 test('nothing looked at: empty findings and empty checked', () => bad(X.expertFile('security', 'code', [], { checked: [] }),
@@ -112,7 +112,7 @@ test('lead: the merged fixture is valid; a lost finding, an unknown source, a lo
   const unknown = merged(); unknown.findings[0].sources.push('X-1');
   has(lead(unknown), /merged finding C-1 names source "X-1", which no expert filed at this stage\./);
   const lower = merged(); lower.findings[0].severity = 'medium';
-  assert.deepEqual(lead(lower), ['merged finding C-1 is medium but its source SEC-C1 is high: keep the higher one, or say why in "why_lower".']);
+  assert.deepEqual(lead(lower), ['merged finding C-1 is medium but its source SEC-C1 is high: keep the higher one, or say why in "why_lower" (at least 10 characters).']);
   lower.findings[0].why_lower = 'only reachable by the owner';
   assert.deepEqual(lead(lower), []);
   assert.deepEqual(lead({ ...merged(), order: ['C-2'] }), ['"order" must name every merged finding once (missing: C-1).']);
@@ -220,7 +220,7 @@ test('tally: null without lists; all open before the open list; by state after i
 });
 
 test('read never throws on a missing folder or a broken file', () => {
-  const none = { experts: {}, lists: { plan: null, code: null, live: null }, open: null, broken: [], out_of_scope: [] };
+  const none = { experts: {}, lists: { plan: null, code: null, live: null }, open: null, broken: [], out_of_scope: [], ignored: [] };
   assert.deepEqual(F.read(project(), 'demo'), none);
   assert.deepEqual(F.read(path.join(os.tmpdir(), 'jf-no-such-folder'), 'demo'), none);
   const got = F.read(project({ 'code-security': sec(), 'live-qa': '{ half', code: merged(), plan: '3', open: 'x', notes: '{}' }), 'demo');
@@ -319,10 +319,100 @@ test('tally: an open list that does not pass its check is not counted from', () 
 test('lead: a merged finding above low needs proof; lowered to low with why_lower it passes', () => {
   const noProof = merged();
   Object.assign(noProof.findings[1], { verified: false, proof: '' });
-  assert.deepEqual(lead(noProof), ['merged finding C-2 is medium without proof: a finding that is not verified, or has no proof, is low (say "no proof" in "why_lower").']);
-  Object.assign(noProof.findings[1], { severity: 'low', why_lower: 'no proof' });
+  assert.deepEqual(lead(noProof), ['merged finding C-2 is medium without proof: a finding that is not verified, or has no proof, is low (say so in "why_lower", as in "no proof was given").']);
+  Object.assign(noProof.findings[1], { severity: 'low', why_lower: 'no proof was given' });
   assert.deepEqual(lead(noProof), []);
   const unverified = merged();
   unverified.findings[1].verified = false;
   has(lead(unverified), /merged finding C-2 is medium without proof/);
+});
+
+// --- the review of the expert team, 2026-12-25 ---
+test('nothing looked at: every line under checked and not_checked is one line of words', () => {
+  const LINE = 'every entry of "checked" and "not_checked" must be one line of words.';
+  const NOTHING = /nothing was looked at/;
+  const file = over => JSON.stringify(X.expertFile('security', 'code', [], over));
+  for (const checked of [[''], [null, 5], ['   '], []]) {
+    assert.match(F.checkExpert(file({ checked }), CODE_SEC).join('\n'), NOTHING, JSON.stringify(checked));
+  }
+  for (const over of [{ checked: [''] }, { checked: ['a', 5] }, { checked: ['two\nlines'] }, { not_checked: [{}] }]) {
+    assert.ok(F.checkExpert(file(over), CODE_SEC).includes(LINE), JSON.stringify(over));
+  }
+  ok(X.expertFile('security', 'code', [], { checked: ['a'], not_checked: ['b'] }));
+  assert.doesNotMatch(F.checkExpert(JSON.stringify({ ...one(), checked: [] }), CODE_SEC).join('\n'), NOTHING);
+});
+
+test('title and where: at most 300 characters and one line, in an expert file, a merged list and the open list', () => {
+  for (const k of ['title', 'where']) {
+    for (const v of ['x'.repeat(301), 'two\nlines']) {
+      const line = `"${k}" must be one line of at most 300 characters.`;
+      assert.deepEqual(F.checkExpert(JSON.stringify(one({ [k]: v })), CODE_SEC), [`finding SEC-C1: ${line}`]);
+      const m = merged(); m.findings[0][k] = v;
+      assert.deepEqual(lead(m), [`merged finding C-1: ${line}`]);
+      const o = openList(); o.findings[0][k] = v;
+      assert.deepEqual(open(o), [`finding C-1: ${line}`]);
+    }
+    ok(one({ [k]: 'x'.repeat(300) }));
+  }
+});
+
+test('lead and open list: over 200 KB, or more findings than the experts filed, is too large', () => {
+  const large = n => `it is too large (over 200 KB or over ${n} findings): keep each proof to the lines that matter.`;
+  const filed = n => {
+    const half = e => X.expertFile(e, 'code', Array.from({ length: n / 2 }, (_, i) => X.finding(e, 'code', i + 1)));
+    return { security: half('security'), performance: half('performance') };
+  };
+  const both = filed(100);
+  assert.deepEqual(F.checkLead(JSON.stringify(X.leadFile('code', both)), { stage: 'code', experts: both }), []);
+  const list = X.leadFile('code', both);
+  list.findings.push(X.finding('security', 'code', 101, { id: 'C-101' })); list.order.push('C-101');
+  assert.deepEqual(F.checkLead(JSON.stringify(list), { stage: 'code', experts: both }), [large(100)]);
+  const big = merged(); big.findings[0].proof = 'x'.repeat(201 * 1024);
+  assert.deepEqual(lead(big), [large(60)]);
+  const o = openList(); o.findings[0].proof = 'x'.repeat(201 * 1024);
+  assert.deepEqual(open(o), [large(60)]);
+});
+
+test('lead: why_lower shorter than 10 characters is not a reason', () => {
+  const m = merged(); m.findings[0].severity = 'low';
+  for (const why_lower of ['x', '         x         ']) {
+    m.findings[0].why_lower = why_lower;
+    has(lead(m), /merged finding C-1 is low but its source SEC-C1 is high/);
+  }
+  m.findings[0].why_lower = 'owner only';
+  assert.deepEqual(lead(m), []);
+});
+
+test('where: an absolute path with a line is refused in an expert file', () => {
+  for (const at of ['C:/nope/none.js:1', 'C:\\app\\a.js:1', 'D:/Source Code/app/a.js:41 (the query)', '/home/me/app/a.js:7']) {
+    const path_ = at.replace(/ \(.*$/, '').replace(/:\d+$/, '');
+    assert.deepEqual(F.checkExpert(JSON.stringify(one({ where: at })), CODE_SEC),
+      [`finding SEC-C1: "where" names an absolute path, ${path_}: name the file from the project folder.`]);
+  }
+});
+
+test('read by a team: files of experts that are not on it are ignored and named; the lists are merged against it', () => {
+  const who = { stages: { plan: [], code: ['security', 'performance'], live: [] } };
+  const writer = X.expertFile('writer', 'code', [X.finding('writer', 'code', 1)], { out_of_scope: ['a guide'] });
+  const good = { 'code-security': sec(), 'code-performance': perf(), 'code-writer': writer, code: merged() };
+  const got = F.read(project(good), 'demo', who);
+  assert.deepEqual(got.broken, []);
+  assert.deepEqual(got.ignored, [{ base: 'code-writer', expert: 'writer' }]);
+  assert.deepEqual(Object.keys(got.experts).sort(), ['code-performance', 'code-security']);
+  assert.deepEqual(got.out_of_scope, []);
+  const lost = { ...good };
+  delete lost['code-performance'];
+  lost.code = X.leadFile('code', [sec()]);
+  assert.deepEqual(F.read(project(lost), 'demo', who).broken, ['code']);
+});
+
+test('read and tally without a team take the one on record, once the build graph is made', () => {
+  const who = { stages: { plan: [], code: ['security', 'performance'], live: [] } };
+  const dir = project({ 'code-security': sec(), 'code-performance': perf(), 'code-writer': '{ half', code: merged() });
+  const record = path.join(dir, '.jspark-forge', 'state', 'make-demo.json');
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.writeFileSync(record, JSON.stringify({ buildGraph: null, team: who }));
+  assert.deepEqual(F.read(dir, 'demo').broken, ['code']);
+  fs.writeFileSync(record, JSON.stringify({ buildGraph: 'demo-build', team: who }));
+  assert.deepEqual(F.read(dir, 'demo').broken, []);
 });

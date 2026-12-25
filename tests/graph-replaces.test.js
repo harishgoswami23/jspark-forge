@@ -51,15 +51,15 @@ test('a graph with neither {forge} nor replaces: no replaces key in its guard or
   assert.match(cli(dir, 'next', 'g'), /Step check \(gate\)/);
 });
 
-test('{forge}: the run copy and the commands shown hold the written-out command; the guard keeps the line as written', t => {
+test('{forge}: the commands shown hold the written-out command; the run copy and the guard keep the line as written', t => {
   const dir = project(t, gate('- run: {forge} graph status\n- retry: {forge} graph status g\n'));
   const L = G.load(dir, 'g');
   assert.deepEqual(L.errs, []);
   assert.deepEqual(L.runs, [`${WRITTEN} graph status`, `${WRITTEN} graph status g`]);
   assert.deepEqual(L.guard.gates[0], ['check', ['{forge} graph status'], '{forge} graph status g']);
   cli(dir, 'start', 'g');
-  assert.equal(st(dir).graph.steps[0].run[0], L.runs[0]);
-  assert.equal(st(dir).graph.steps[0].retry, L.runs[1]);
+  assert.equal(st(dir).graph.steps[0].run[0], '{forge} graph status');
+  assert.equal(st(dir).graph.steps[0].retry, '{forge} graph status g');
 });
 
 test('{forge}: the gate is handed out written out, and graph gate passes it', { skip }, t => {
@@ -70,6 +70,50 @@ test('{forge}: the gate is handed out written out, and graph gate passes it', { 
   assert.doesNotMatch(hand, /\{forge\}/);
   assert.match(cli(dir, 'gate', 'g', 'check'), /Step check \(gate\) passed/);
   assert.equal(st(dir).steps.check.state, 'done');
+});
+
+// The plugin is updated in the middle of a run: its folder is another one, and the old one is gone.
+function plugin(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-plugin-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const at = v => path.join(base, v, 'scripts', 'forge.js').replace(/\\/g, '/');
+  for (const part of ['scripts', 'rules', 'templates']) fs.cpSync(path.join(__dirname, '..', part), path.join(base, 'v1', part), { recursive: true });
+  const as = (dir, v, ...args) => spawnSync(process.execPath, [at(v), 'graph', ...args], { cwd: dir, encoding: 'utf8', env: env(dir, '') }).stdout;
+  return { at, as, update: () => fs.renameSync(path.join(base, 'v1'), path.join(base, 'v2')) };
+}
+
+test('{forge}: a plugin update in the middle of a run: the gate is handed out and run from the new folder', { skip }, t => {
+  for (const handedBefore of [false, true]) {
+    const dir = project(t, gate('- run: {forge} graph status\n'));
+    const p = plugin(t);
+    p.as(dir, 'v1', 'start', 'g');
+    if (handedBefore) assert.ok(p.as(dir, 'v1', 'next', 'g').includes(`\n  node "${p.at('v1')}" graph status\n`));
+    p.update();
+    const hand = p.as(dir, 'v2', 'next', 'g');
+    if (!handedBefore) assert.ok(hand.includes(`\n  node "${p.at('v2')}" graph status\n`), hand);
+    else assert.ok(hand.includes(`node "${p.at('v2')}" graph status`), hand);
+    const out = p.as(dir, 'v2', 'gate', 'g', 'check');
+    assert.match(out, /Step check \(gate\) passed/);
+    assert.ok(out.includes(`running: node "${p.at('v2')}" graph status\n`), out);
+  }
+});
+
+test('{forge}: a command run with the Bash tool is recorded for the gate that waits for it', { skip }, t => {
+  const dir = project(t, gate('- run: {forge} graph status\n'));
+  cli(dir, 'start', 'g');
+  cli(dir, 'next', 'g');
+  G.onCommand(dir, { session_id: SID, cwd: dir, tool_input: { command: `${WRITTEN} graph status` }, tool_response: { stdout: '' } }, true);
+  assert.equal(st(dir).steps.check.state, 'done');
+});
+
+test('{forge}: a record with the command already written out still runs', { skip }, t => {
+  const dir = project(t, gate('- run: {forge} graph status\n'));
+  cli(dir, 'start', 'g');
+  const s = st(dir);
+  s.graph.steps[0].run = [`${WRITTEN} graph status`];
+  fs.writeFileSync(stateFile(dir), JSON.stringify(s));
+  assert.ok(cli(dir, 'next', 'g').includes(`\n  ${WRITTEN} graph status\n`));
+  assert.match(cli(dir, 'gate', 'g', 'check'), /Step check \(gate\) passed/);
 });
 
 test('{forge} only at the start of a line: "echo {forge}" is left as it is', t => {

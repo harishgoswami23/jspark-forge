@@ -180,7 +180,8 @@ function leadBrief(name, stage, experts) {
       'Scope: this run\'s idea, spec.md and plan.md, and what was built from them. Move a finding outside that scope to',
       '"out_of_scope", a list of one line each that begins with its id and a colon, as in "DOC-C2: why" (at most 30, each',
       'at most 300 characters); a high finding stays in the list. A finding without proof never rises above low (say why',
-      'in "why_lower"). Two findings about the same place and failure become one, with both ids in its "sources".',
+      'in "why_lower", at least 10 characters). Two findings about the same place and failure become one, with both ids in',
+      'its "sources".',
     ].concat(live ? ['"still_open" names the ids of the code findings that you found not fixed.'] : []),
     setup: [`read ${dirOf(name)}/spec.md and ${dirOf(name)}/plan.md, which set the scope.`,
       'read the expert files of this stage:', ...listed(name, stage, experts)]

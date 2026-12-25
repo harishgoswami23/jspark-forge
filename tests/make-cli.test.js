@@ -14,7 +14,7 @@ const M = require('../scripts/lib/make');
 const G = require('../scripts/lib/graph-run');
 const A = require('../scripts/lib/app-step');
 const team = require('../scripts/lib/team');
-const { finding, expertFile, leadFile, openFile } = require('./helpers/findings-fixtures');
+const { finding, expertFile, leadFile, openFile, fill } = require('./helpers/findings-fixtures');
 const SID = 'mk-1';
 const skip = G.gateShell() ? false : 'no shell to run commands with (Git Bash not found)';
 const IDENTITY = { GIT_AUTHOR_NAME: 'me', GIT_AUTHOR_EMAIL: 'me@example.com', GIT_COMMITTER_NAME: 'me', GIT_COMMITTER_EMAIL: 'me@example.com' };
@@ -86,6 +86,7 @@ function findingsOfRun(dir, name, { found = [], stateOf, verdict } = {}) {
   for (const [e, f] of Object.entries(files)) write(findingsFile(dir, name, `code-${e}`), JSON.stringify(f));
   const code = leadFile('code', files);
   write(findingsFile(dir, name, 'code'), JSON.stringify(code));
+  fill(dir, name, record(dir, name).team);
   const open = openFile({ code }, stateOf);
   if (verdict) open.verdict = verdict;
   write(findingsFile(dir, name, 'open'), JSON.stringify(open));
@@ -330,6 +331,17 @@ test('make check-findings: exit 1 with the refusal for a bad file, exit 0 for a 
   r = forge(dir, ['make', 'check-findings', 'nope', 'plan', 'security']);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^No make run "nope"/);
+});
+
+test('after make graph, check-findings and finish go by the team on record, not by tracks.json as it is now', { skip }, () => {
+  const { dir, name } = planned(undefined, undefined, 'full');
+  make(dir, 'graph', name);
+  write(at(dir, 'make', name, 'tracks.json'), JSON.stringify(TRACKS({ experts: { database: { on: false, why: 'no' } } })));
+  write(findingsFile(dir, name, 'code-database'), JSON.stringify(expertFile('database', 'code', [finding('database', 'code', 1)])));
+  write(findingsFile(dir, name, 'code'), JSON.stringify(leadFile('code', [])));
+  const r = forge(dir, ['make', 'check-findings', name, 'code', 'lead']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /finding DB-C1 of database is in no merged finding/);
 });
 
 // ---------- graph ----------

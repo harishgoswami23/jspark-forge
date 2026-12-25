@@ -25,7 +25,8 @@ const SEEN_EVERY_MS = 60 * 1000; // hooks note the owner's activity at most this
 const LOCK_WAIT_MS = 4000;
 const LOCK_STALE_MS = 10000;
 const FORGE_JS = path.join(__dirname, '..', 'forge.js').replace(/\\/g, '/');
-// A command line that starts with "{forge} " is run with this machine's forge.js; any other line is as written.
+// A command line that starts with "{forge} " is run with this machine's forge.js; any other line is as written. A run's
+// record keeps it as written and it is written out where it is handed out or run, so a plugin update mid-run is followed.
 const expand = cmd => (cmd.startsWith('{forge} ') ? `node "${FORGE_JS}" ${cmd.slice('{forge} '.length)}` : cmd);
 const graphFile = (dir, n) => path.join(paths.repoForgeDir(dir), 'graphs', `${n}.md`);
 const stateFile = (dir, n) => path.join(paths.forgeDir(dir), 'state', `graph-${n}.json`);
@@ -136,10 +137,10 @@ const retryOf = s => (s.retries && s.retries[0] && s.retries[0].value) || '';
 // v0.7: a gate's "before:" lines (already read into their fixed forms) and its "retry:" command.
 function snapshot(g) {
   return { maxParallel: g.maxParallel, lock: g.lock || '', steps: g.steps.map(s => Object.assign({ id: s.id, kind: s.kind, helper: s.helper || '', brief: s.brief || '',
-    needs: s.needs.slice(), gives: s.gives.slice(), after: s.after.slice(), steps: s.steps.slice(), run: s.kind === 'gate' ? s.run.map(expand) : s.run.slice(), say: s.say || '',
+    needs: s.needs.slice(), gives: s.gives.slice(), after: s.after.slice(), steps: s.steps.slice(), run: s.run.slice(), say: s.say || '',
     estimate: s.estimate || '', ahead: s.kind === 'human' && s.ahead === 'no' ? 'no' : '',
     before: s.kind === 'gate' ? (s.before || []).map(b => P.parse(b.value)).filter(p => !p.error) : [],
-    retry: s.kind === 'gate' ? expand(retryOf(s)) : '' }, makeKeys(s))) };
+    retry: s.kind === 'gate' ? retryOf(s) : '' }, makeKeys(s))) };
 }
 // Working copies, fix rounds and the app step: a key is there only when the step uses it, so the record and the steps'
 // hash of a graph without them are as they were.
@@ -592,12 +593,12 @@ function settleGate(n, id, x, st, cmd, exit, extra) {
   delete st.interrupted;
   const run = runRecord(st, cmd, exit, extra);
   const counts = runCounts(run);
-  const what = `"${clean(cmd, 120)}"`;
+  const what = `"${clean(expand(cmd), 120)}"`;
   const tail = `${counts ? ` ${counts}.` : ''}${run.names && run.names.length ? ` Failed: ${namesText(run.names)}.` : ''}${run.log ? ` Full output: ${run.log}` : ''}`;
   if (exit !== 0) {
     if (x.retry && st.phase === 'full' && !st.retried) {
       st.phase = 'retry'; st.retried = true; st.pending = [x.retry]; st.passed = [];
-      return { cont: true, msg: `${lbl(id, 'gate')}: ${what} exited ${exit}.${tail}\nNot failed yet: only what failed runs again now (${clean(x.retry, 120)}); then the full command must pass once more.` };
+      return { cont: true, msg: `${lbl(id, 'gate')}: ${what} exited ${exit}.${tail}\nNot failed yet: only what failed runs again now (${clean(expand(x.retry), 120)}); then the full command must pass once more.` };
     }
     const where = st.phase === 'retry' ? ' (the retry of what failed)' : (st.phase === 'confirm' ? ' (the full run after the retry)' : '');
     st.state = 'failed'; st.reason = `${what} exited ${exit}${where}`;
@@ -800,10 +801,10 @@ function next(dir, n, sid, opts = {}) {
         st.state = 'running'; st.handedAt = Date.now(); st.pending = x.run.slice(); st.passed = []; delete st.runner; delete st.interrupted;
         st.phase = 'full'; st.retried = false;
         out.push(`${lbl(x.id, 'gate')}: Run each command with the Bash tool exactly as written, one per call, from the project folder, not in the background:\n` +
-          `${x.run.map(r => `  ${r}`).join('\n')}\nJSPARK Forge records each exit code; ${x.onFail && (st.fixRounds || 0) < x.fixRounds ? 'if one fails, the run is not stopped: run graph next, which hands out a fix round' : 'a failing one stops the run'}.\n` +
+          `${x.run.map(r => `  ${expand(r)}`).join('\n')}\nJSPARK Forge records each exit code; ${x.onFail && (st.fixRounds || 0) < x.fixRounds ? 'if one fails, the run is not stopped: run graph next, which hands out a fix round' : 'a failing one stops the run'}.\n` +
           `If a command can take longer than 9 minutes (one tool call waits 10 at most, and a command moved to the background is not recorded), run this instead, with the Bash tool, in the background: node "${FORGE_JS}" graph gate ${n} ${x.id}\n` +
           `It runs the same commands and records their exit codes itself, keeps each run's output in a log file and reports the counts and the failing tests. When it ends, run graph next again.` +
-          `${x.retry ? `\nIf the command fails, the gate is not failed yet: only what failed runs again (${x.retry}), and then the full command must pass once more. graph gate does all three by itself.` : ''}`);
+          `${x.retry ? `\nIf the command fails, the gate is not failed yet: only what failed runs again (${expand(x.retry)}), and then the full command must pass once more. graph gate does all three by itself.` : ''}`);
       } else if (x.kind === 'app') {
         st.state = 'running'; st.handedAt = Date.now(); delete st.runner;
         out.push(`${lbl(x.id, 'app')}: run this with the Bash tool as a command of its own, with a 5-minute limit, not in the background: ${appCmd(n, x.id)}\n` +
@@ -823,7 +824,7 @@ function next(dir, n, sid, opts = {}) {
         if (x.kind === 'app' && v.state === 'running' && !runnerLive(v.runner)) out.push(`${lbl(x.id, 'app')} still needs: ${appCmd(n, x.id)}`);
         if (x.kind !== 'gate' || v.state !== 'running' || runnerLive(v.runner)) continue;
         const left = (v.pending || []).filter(c => !(v.passed || []).includes(c));
-        if (left.length) out.push(`${lbl(x.id, 'gate')} still needs: ${left.map(c => clean(c, 120)).join('; ')}${PHASE_NOTE[v.phase] ? ` (${PHASE_NOTE[v.phase]})` : ''}. Run them with the Bash tool, or all of them (any length of time) in the background with: node "${FORGE_JS}" graph gate ${n} ${x.id}`);
+        if (left.length) out.push(`${lbl(x.id, 'gate')} still needs: ${left.map(c => clean(expand(c), 120)).join('; ')}${PHASE_NOTE[v.phase] ? ` (${PHASE_NOTE[v.phase]})` : ''}. Run them with the Bash tool, or all of them (any length of time) in the background with: node "${FORGE_JS}" graph gate ${n} ${x.id}`);
       }
     }
     const c = costLine(g, s); // v0.7: time and tokens so far, at every step, not only at the end
@@ -870,7 +871,7 @@ function adopt(dir, s, L, pre) {
     } else if (!asked && st.state !== 'done') st.state = 'standby';
   }
   const now = new Map(graph.steps.map(x => [x.id, x]));
-  const commands = x => (x && x.kind === 'gate' ? x.run.concat(x.retry ? [x.retry] : []) : []);
+  const commands = x => (x && x.kind === 'gate' ? x.run.concat(x.retry ? [x.retry] : []).map(expand) : []);
   const entry = {
     at: Date.now(), reset,
     added: graph.steps.filter(x => !old.has(x.id)).map(x => x.id),
@@ -1190,7 +1191,8 @@ function onCommand(dir, input, ok) {
   // tool's time limit). That is not a test failure: the gate is shown as interrupted and its command runs again.
   const cut = local && (!!r.interrupted || (!ok && !/exit code \d+/i.test(String(input.error || ''))));
   const counts = local && !cut;
-  const isGate = st => st.state === 'running' && Array.isArray(st.pending) && st.pending.includes(cmd);
+  const pendingOf = st => (st.state === 'running' && Array.isArray(st.pending) ? st.pending.find(c => expand(c) === cmd) : undefined);
+  const isGate = st => pendingOf(st) !== undefined;
   // The command belongs to the one open graph whose gate is waiting for it.
   const n = (counts || cut) ? mine.find(m => Object.values((readJson(stateFile(dir, m)) || {}).steps || {}).some(isGate)) : undefined;
   if (!n) { for (const m of mine) touch(dir, m, input.session_id); return; }
@@ -1203,8 +1205,9 @@ function onCommand(dir, input, ok) {
     if (!s || s.owner !== input.session_id || !s.graph) return;
     seen(s, input.session_id);
     for (const [id, st] of Object.entries(s.steps)) {
-      if (!isGate(st)) continue;
-      if (cut) { runRecord(st, cmd, '?', { code }); st.interrupted = Date.now(); return; }
+      const stored = pendingOf(st);
+      if (stored === undefined) continue;
+      if (cut) { runRecord(st, stored, '?', { code }); st.interrupted = Date.now(); return; }
       const x = s.graph.steps.find(k => k.id === id) || { run: st.pending.slice(), retry: '' };
       const exit = ok ? 0 : (Number((String(input.error || '').match(/exit code (\d+)/i) || [])[1]) || '?');
       const extra = { sum, code };
@@ -1212,7 +1215,7 @@ function onCommand(dir, input, ok) {
         const log = logFile(dir, n, id, nextRunNo(st));
         try { fs.mkdirSync(path.dirname(log), { recursive: true }); fs.writeFileSync(log, text); extra.log = paths.display(dir, log); } catch { /* none */ }
       }
-      gateEnded(s, n, x, st, settleGate(n, id, x, st, cmd, exit, extra).msg || '');
+      gateEnded(s, n, x, st, settleGate(n, id, x, st, stored, exit, extra).msg || '');
       return;
     }
   });
@@ -1306,10 +1309,11 @@ function gate(dir, n, id, sid, opts = {}) {
       if (!s || !same(s, st)) return `${id} is no longer running in this session and run; nothing more was run.\n`;
       const cmd = st.pending.find(c => !(st.passed || []).includes(c));
       if (cmd === undefined) return `${lbl(id, 'gate')} passed. Now run: node "${FORGE_JS}" graph next ${n}\n`;
-      const why = opts.blocked ? opts.blocked(cmd) : null;
+      const line = expand(cmd); // what is run; cmd stays as the record holds it
+      const why = opts.blocked ? opts.blocked(line) : null;
       if (why && !approvals(dir, sid)) {
         // Approvals off: the Bash tool refuses the same command, so the gate fails here instead of waiting for it.
-        const reason = `"${clean(cmd, 120)}" was not run (${clean(why, 200)})`;
+        const reason = `"${clean(line, 120)}" was not run (${clean(why, 200)})`;
         const marked = update(dir, n, x => {
           const t = x && x.steps[id];
           if (!x || !same(x, t)) return false;
@@ -1319,19 +1323,19 @@ function gate(dir, n, id, sid, opts = {}) {
         if (!marked) return `${id} is no longer running in this session and run; nothing more was run.\n`;
         return `${lbl(id, 'gate')} failed: ${reason}. Do not run it with the Bash tool either. Tell the user, and carry on with what does not depend on ${id}: node "${FORGE_JS}" graph next ${n}\n`;
       }
-      if (why) return `Not run: "${clean(cmd, 120)}" (${clean(why, 200)}). The gate runner never runs what the block list would hold: run that command with the Bash tool instead.\n`;
+      if (why) return `Not run: "${clean(line, 120)}" (${clean(why, 200)}). The gate runner never runs what the block list would hold: run that command with the Bash tool instead.\n`;
       const runNo = nextRunNo(st);
       const log = logFile(dir, n, id, runNo);
       const logShown = paths.display(dir, log);
-      write(`JSPARK Forge: ${lbl(id, 'gate').replace(/^S/, 's')}: running: ${cmd}\nIts output goes to ${logShown} (how far it has got: node "${FORGE_JS}" graph status ${n})\n`);
+      write(`JSPARK Forge: ${lbl(id, 'gate').replace(/^S/, 's')}: running: ${line}\nIts output goes to ${logShown} (how far it has got: node "${FORGE_JS}" graph status ${n})\n`);
       // An older log with this number is removed first: if the new one cannot be written, the old one's counts and
       // names must not be read as this run's (review of v0.7).
       try { fs.unlinkSync(log); } catch { /* none */ }
       const t0 = Date.now();
-      const r = (opts.run || (c => runShell(dir, c, log)))(cmd, log);
+      const r = (opts.run || (c => runShell(dir, c, log)))(line, log);
       if (r.error || r.signal || typeof r.status !== 'number') {
         try { update(dir, n, x => { const t = x && x.steps[id]; if (t && same(x, t)) t.interrupted = Date.now(); }); } catch { /* shown as interrupted anyway while the runner's mark is there */ }
-        return `${lbl(id, 'gate')}: "${clean(cmd, 120)}" did not finish (${clean(r.error ? r.error.message : `stopped by ${r.signal}`, 120)}); nothing was recorded for it. Run the same graph gate command again.\n`;
+        return `${lbl(id, 'gate')}: "${clean(line, 120)}" did not finish (${clean(r.error ? r.error.message : `stopped by ${r.signal}`, 120)}); nothing was recorded for it. Run the same graph gate command again.\n`;
       }
       // Read before the record is locked: the log can be large, and git can take a moment.
       const text = readLog(log);
@@ -1349,7 +1353,7 @@ function gate(dir, n, id, sid, opts = {}) {
         });
       } catch (e) {
         if (!e || !e.busy) throw e;
-        return `${lbl(id, 'gate')}: "${clean(cmd, 120)}" finished with exit code ${r.status}, but the run's record stayed busy for a minute, so it was NOT recorded. Tell the user; run the same graph gate command again.\n`;
+        return `${lbl(id, 'gate')}: "${clean(line, 120)}" finished with exit code ${r.status}, but the run's record stayed busy for a minute, so it was NOT recorded. Tell the user; run the same graph gate command again.\n`;
       }
       // What Claude sees instead of the whole output: the end of it on a failure, one line on a pass.
       if (r.status !== 0 && text) write(`--- last lines of the output ---\n${tailOf(text)}\n--- end ---\n`);

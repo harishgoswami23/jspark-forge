@@ -191,7 +191,9 @@ function check(dir, name) {
 function checkFindings(dir, name, stage, expert) {
   const rec = load(dir, name);
   if (!rec) return { text: noRun(name), code: 1 };
-  return makeTeam.checkFindings(dir, name, stage, expert, { mode: modeOf(rec) });
+  // Until make graph only the mode says who is on the run; from then on the record does, whatever tracks.json says now.
+  const who = rec.buildGraph ? rec.team : team.resolve(null, modeOf(rec));
+  return makeTeam.checkFindings(dir, name, stage, expert, { mode: modeOf(rec), team: who });
 }
 
 // ---------- graph ----------

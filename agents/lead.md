@@ -46,7 +46,7 @@ Merging, at every stage:
 4. Severity: take the highest severity among the sources. Lower it only for a reason you proved yourself, written
    in why_lower with the proof ("the route is not mounted: grep shows no caller"). A finding without proof never
    rises above low: when no source proved it and you could not either, it goes in as low with "verified": false,
-   and why_lower says "no proof".
+   and why_lower says "no proof was given". A why_lower is at least 10 characters: a reason, not a word.
 5. Never add a finding of your own without proof. One that no expert filed has no sources, so it needs "verified":
    true and a proof that meets the Evidence section in full.
 6. Contradictions. A contradiction is two fixes that cannot both be done (security wants every read checked

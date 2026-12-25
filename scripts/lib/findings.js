@@ -14,13 +14,21 @@ const MAX_BYTES = 200 * 1024;
 const MAX_FINDINGS = 60;
 const MAX_SCOPE_LINES = 30;
 const MAX_SCOPE_LINE = 300;
+const MIN_WHY = 10; // shorter than this, "why_lower" is not a reason
+// A path from a drive or from the root that ends in a file and a line. A page address or a route does not.
+const ABSOLUTE = /^(?:[A-Za-z]:[\\/][^:`'"<>|*?]*|[\\/][^\s:`'"<]*)\.[A-Za-z0-9]+(?=:\d+(?![\d/]))/;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isText = v => typeof v === 'string' && v.trim() !== '';
 const show = v => (typeof v === 'string' ? v : String(JSON.stringify(v)));
 const rank = s => SEVERITIES.length - SEVERITIES.indexOf(s); // high 3, medium 2, low 1
 const idOf = (f, i) => (isText(f.id) ? f.id : `number ${i + 1}`);
-const isLine = v => isText(v) && v.length <= MAX_SCOPE_LINE && !/[\x00-\x1f\u2028\u2029]/.test(v);
+const isOneLine = v => isText(v) && !/[\x00-\x1f\u2028\u2029]/.test(v);
+const isLine = v => isOneLine(v) && v.length <= MAX_SCOPE_LINE;
+const badLine = (name, k) => `${name}: "${k}" must be one line of at most ${MAX_SCOPE_LINE} characters.`;
+// The two caps of every findings file: its bytes, and how many findings it may hold.
+const tooLarge = (text, findings, most = MAX_FINDINGS) => (findings.length > most || Buffer.byteLength(String(text)) > MAX_BYTES
+  ? [`it is too large (over 200 KB or over ${most} findings): keep each proof to the lines that matter.`] : []);
 // What the idea did not ask for: listed beside the findings, never counted as one.
 const scopeOf = o => (o && Array.isArray(o.out_of_scope) ? o.out_of_scope.filter(isLine) : []);
 
@@ -55,6 +63,7 @@ function checkFinding(f, id, name) {
   const out = [];
   if (!SEVERITIES.includes(f.severity)) out.push(`${name}: "severity" must be high, medium or low.`);
   for (const k of ['title', 'where', 'failure', 'fix']) if (!isText(f[k])) out.push(`${name} has no "${k}".`);
+  for (const k of ['title', 'where']) if (isText(f[k]) && !isLine(f[k])) out.push(badLine(name, k));
   if (typeof f.verified !== 'boolean') out.push(`${name}: "verified" must be true or false.`);
   if (f.severity === 'high' && !(f.verified === true && isText(f.proof))) {
     out.push(`${name} is high but not proven: a high finding needs "verified": true and a "proof" (a command and its output, `
@@ -85,16 +94,18 @@ function checkExpert(text, { stage, expert, exists }) {
     if (seen.has(id)) out.push(`finding ${id} is listed twice.`);
     seen.add(id);
     out.push(...checkFinding(f, id, `finding ${id}`));
+    const absolute = isText(f.where) && f.where.match(ABSOLUTE);
+    if (absolute) out.push(`finding ${id}: "where" names an absolute path, ${absolute[0]}: name the file from the project folder.`);
     const file = isText(f.where) ? fileIn(f.where) : null;
     if (file && !exists(file)) out.push(`finding ${id}: "where" names ${file}, which is not in the project.`);
   });
-  if (Array.isArray(o.findings) && Array.isArray(o.checked) && !o.findings.length && !o.checked.length) {
+  if ([o.checked, o.not_checked].some(list => Array.isArray(list) && !list.every(isOneLine))) {
+    out.push('every entry of "checked" and "not_checked" must be one line of words.');
+  }
+  if (Array.isArray(o.findings) && Array.isArray(o.checked) && !o.findings.length && !o.checked.some(isText)) {
     out.push('nothing was looked at: "findings" and "checked" are both empty. List what you checked, one line each.');
   }
-  if (findings.length > MAX_FINDINGS || Buffer.byteLength(String(text)) > MAX_BYTES) {
-    out.push('it is too large (over 200 KB or over 60 findings): keep each proof to the lines that matter.');
-  }
-  return out;
+  return out.concat(tooLarge(text, findings));
 }
 
 function checkLead(text, { stage, experts, codeIds = [] }) {
@@ -137,10 +148,11 @@ function checkLead(text, { stage, experts, codeIds = [] }) {
     }
     // Builders work from this list, so here a finding without proof is low, whatever its expert called it.
     if (f.severity === 'medium' && !(f.verified === true && isText(f.proof))) {
-      out.push(`${name} is medium without proof: a finding that is not verified, or has no proof, is low (say "no proof" in "why_lower").`);
+      out.push(`${name} is medium without proof: a finding that is not verified, or has no proof, is low (say so in "why_lower", as in "no proof was given").`);
     }
-    if (top && SEVERITIES.includes(f.severity) && rank(f.severity) < rank(top.severity) && !isText(f.why_lower)) {
-      out.push(`${name} is ${f.severity} but its source ${top.id} is ${top.severity}: keep the higher one, or say why in "why_lower".`);
+    const reason = isText(f.why_lower) && f.why_lower.trim().length >= MIN_WHY;
+    if (top && SEVERITIES.includes(f.severity) && rank(f.severity) < rank(top.severity) && !reason) {
+      out.push(`${name} is ${f.severity} but its source ${top.id} is ${top.severity}: keep the higher one, or say why in "why_lower" (at least ${MIN_WHY} characters).`);
     }
   });
   // A finding moved out of scope is a line that starts with its id and a colon. A high proven one is never moved.
@@ -176,7 +188,8 @@ function checkLead(text, { stage, experts, codeIds = [] }) {
       if (!codeIds.includes(id)) out.push(`"still_open" names "${show(id)}", which is not in the code list.`);
     }
   }
-  return out;
+  // A merged list may hold as many findings as its experts filed together.
+  return out.concat(tooLarge(text, o.findings, Math.max(MAX_FINDINGS, filed.size)));
 }
 
 function checkOpen(text, { merged }) {
@@ -196,6 +209,7 @@ function checkOpen(text, { merged }) {
     }
     if (seen.has(id)) out.push(`finding ${id} is listed twice.`);
     seen.add(id);
+    for (const k of ['title', 'where']) if (f[k] !== undefined && !isLine(f[k])) out.push(badLine(`finding ${id}`, k));
     if (!STATES.includes(f.state)) out.push(`finding ${id}: "state" must be open, fixed or not verified.`);
     if (f.state === 'fixed' && !isText(f.proof)) {
       out.push(`finding ${id} is marked fixed without "proof": say how it was checked now (the command or request, and what it showed).`);
@@ -208,7 +222,7 @@ function checkOpen(text, { merged }) {
   for (const m of merged) {
     if (!seen.has(m.id)) out.push(`finding ${m.id} of the ${m.stage} list is missing: every merged finding gets a state.`);
   }
-  return out;
+  return out.concat(tooLarge(text, o.findings, Math.max(MAX_FINDINGS, merged.length)));
 }
 
 const folder = (dir, name) => path.resolve(paths.repoForgeDir(dir), 'make', name, 'findings');
@@ -227,15 +241,29 @@ const mergedOf = lists => Object.entries(lists).flatMap(([stage, list]) => findi
 
 const textOf = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 
-// broken: the stages whose merged list is there but cannot be read or does not pass its check.
-function read(dir, name) {
+// The team on record, once the build graph is made from it; before that, and without a record, none.
+function recorded(dir, name) {
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(paths.forgeDir(dir), 'state', `make-${name}.json`), 'utf8'));
+    return rec.buildGraph && isObj(rec.team) && isObj(rec.team.stages) ? rec.team : null;
+  } catch { return null; }
+}
+
+// broken: the stages whose merged list is there but cannot be read or does not pass its check. With a team (given, or
+// on record) a list is checked against the experts of its stage, and the files of others are only named, in ignored.
+function read(dir, name, team = recorded(dir, name)) {
   let bases = [];
   try { bases = fs.readdirSync(folder(dir, name)); } catch { /* no findings yet */ }
   const experts = {};
+  const ignored = [];
+  const onRun = stage => (team.stages[stage] || []);
   const form = new RegExp(`^((?:${Object.keys(STAGE_LETTER).join('|')})-(?:${Object.keys(LETTERS).join('|')}))\\.json$`);
   for (const b of bases.sort()) {
     const m = b.match(form);
-    if (m) experts[m[1]] = load(dir, name, m[1]);
+    if (!m) continue;
+    const [stage, expert] = m[1].split('-');
+    if (team && !onRun(stage).includes(expert)) ignored.push({ base: m[1], expert });
+    else experts[m[1]] = load(dir, name, m[1]);
   }
   const stages = Object.keys(STAGE_LETTER);
   const lists = Object.fromEntries(stages.map(s => [s, load(dir, name, s)]));
@@ -243,8 +271,9 @@ function read(dir, name) {
   const broken = stages.filter(stage => {
     const text = textOf(file(dir, name, stage));
     if (text === null) return false;
-    const filed = Object.fromEntries(Object.entries(experts).filter(([base]) => base.startsWith(`${stage}-`))
-      .map(([base, o]) => [base.slice(stage.length + 1), o]));
+    const filed = team ? Object.fromEntries(onRun(stage).map(e => [e, experts[`${stage}-${e}`]]))
+      : Object.fromEntries(Object.entries(experts).filter(([base]) => base.startsWith(`${stage}-`))
+        .map(([base, o]) => [base.slice(stage.length + 1), o]));
     return checkLead(text, { stage, experts: filed, codeIds }).length > 0;
   });
   const last = load(dir, name, 'open');
@@ -254,14 +283,14 @@ function read(dir, name) {
     ...Object.keys(LETTERS).flatMap(e => from(e, stage, experts[`${stage}-${e}`])),
     ...from('lead', stage, lists[stage]),
   ]).concat(from('lead', 'verify', last));
-  return { experts, lists, open: last, broken, out_of_scope };
+  return { experts, lists, open: last, broken, out_of_scope, ignored };
 }
 
 const findingsIn = list => (list && Array.isArray(list.findings) ? list.findings.filter(isObj) : []);
 
 // The open list is counted from only when it passes its check; else everything on the merged lists is still open.
-function tally(dir, name) {
-  const { lists, open: last, out_of_scope } = read(dir, name);
+function tally(dir, name, team) {
+  const { lists, open: last, out_of_scope } = read(dir, name, team);
   if (!Object.values(lists).some(Boolean)) return null;
   const merged = mergedOf(lists);
   const text = textOf(file(dir, name, 'open'));
@@ -279,4 +308,4 @@ function tally(dir, name) {
   return out;
 }
 
-module.exports = { LETTERS, STAGE_LETTER, SEVERITIES, STATES, checkExpert, checkLead, checkOpen, file, mergedOf, read, tally };
+module.exports = { LETTERS, STAGE_LETTER, SEVERITIES, STATES, MAX_LINE: MAX_SCOPE_LINE, checkExpert, checkLead, checkOpen, file, mergedOf, read, tally };

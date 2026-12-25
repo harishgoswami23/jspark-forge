@@ -37,6 +37,7 @@ function ended(severities, stateOf, over = {}) {
   const lists = { code: X.leadFile('code', [sec]) };
   save(dir, 'code-security', sec);
   save(dir, 'code', lists.code);
+  X.fill(dir, 'demo', team.resolve(APP, 'full'));
   save(dir, 'open', X.openFile(lists, stateOf));
   return { dir, lists, sec };
 }
@@ -59,6 +60,7 @@ test('check-findings: a valid expert file, a valid merged list and a valid open 
   save(dir, 'code-security', sec);
   save(dir, 'code-reviewer', rev);
   save(dir, 'code', lists.code);
+  X.fill(dir, 'demo', team.resolve(APP, 'full'));
   save(dir, 'open', X.openFile(lists, f => (f.severity === 'low' ? 'open' : 'fixed')));
 
   assert.deepEqual(check(dir, 'code', 'security'), { code: 0,
@@ -170,9 +172,15 @@ test('closing: no open list, or one that does not pass the check -> done with op
     assert.ok(c.sections.includes(`Open findings:\n- ${UNREADABLE}`));
     return c;
   };
-  const none = unreadable(project(APP));
-  assert.equal(none.findings, null);
-  assert.ok(none.sections.includes('Findings by expert: none filed'));
+  // a run with every list and no open list
+  const empty = project(APP);
+  X.fill(empty, 'demo', team.resolve(APP, 'full'));
+  const bare = project(APP);
+  const lines = ['plan', 'code', 'live'].map(s => `The merged list of the ${team.WORD[s]} stage could not be read (.jspark-forge/make/demo/findings/${s}.json).`);
+  assert.deepEqual(closing(bare).openFindings, [...lines, UNREADABLE]);
+  assert.ok(closing(bare).sections.includes('Findings by expert: none filed'));
+  const none = unreadable(empty);
+  assert.equal(closing(bare).findings, null);
   assert.ok(none.sections.includes(`Findings: ${NO_COUNTS}`));
 
   const { dir, lists } = ended(['low'], () => 'fixed');
@@ -197,6 +205,7 @@ test('closing: the summary blocks name who worked, who did not and why, the coun
   save(dir, 'code-security', code);
   save(dir, 'plan', lists.plan);
   save(dir, 'code', lists.code);
+  X.fill(dir, 'demo', team.resolve(APP, 'lean'));
   save(dir, 'open', X.openFile(lists, f => (f.id === 'P-1' ? 'open' : 'fixed')));
   const rec = { team: { mode: 'lean', stages: { plan: ['security'], code: ['reviewer', 'security'], live: ['security'] },
     off: [{ expert: 'writer', stage: 'code', why: 'switched off by --team lean' }, { expert: 'ux', stage: 'live', why: 'see <b>' }],
@@ -206,7 +215,7 @@ test('closing: the summary blocks name who worked, who did not and why, the coun
   assert.deepEqual(c.sections, [
     'Team (lean):\n- security: plan, code, in use\n- reviewer: code\nDid not work:\n- writer (code): switched off by --team lean\n'
       + '- ux (in use): `see <b>`\n- qa: no browser cases, there is no app.url',
-    'Findings by expert:\n- security (plan, code): 1 high, 1 medium, 0 low',
+    'Findings by expert:\n- security (plan, code, running app): 1 high, 1 medium, 0 low\n- reviewer (code): 0 high, 0 medium, 0 low',
     'Findings: 2 in all: 1 fixed, 1 open, 0 not verified',
     'Open findings:\n- [medium] P-1 A user reads another user\'s note (src/api/notes.js)',
     'Contradictions the lead settled:\n- SEC-C1 and C-1: security wins: the check stays',
@@ -222,7 +231,7 @@ test('closing: a record without a team counts as full, read from tracks.json', (
 });
 
 test('closing: no proof ever reaches the summary, and a title with markup is a code span', () => {
-  const { dir } = ended(['high'], () => 'open', { proof: 'curl x -> DROP TABLE', title: '<img src=x>\n@name', where: 'http://x.test/a' });
+  const { dir } = ended(['high'], () => 'open', { proof: 'curl x -> DROP TABLE', title: '<img src=x> @name', where: 'http://x.test/a' });
   const c = closing(dir);
   const all = c.sections.concat(c.openFindings).join('\n');
   assert.doesNotMatch(all, /DROP TABLE/);
@@ -237,6 +246,7 @@ test('closing: the suggestions outside the scope come last, each with who and wh
     contradictions: [{ between: ['SEC-C1', 'C-1'], about: 'x', settled: 'kept' }] }) };
   save(dir, 'code-security', sec);
   save(dir, 'code', lists.code);
+  X.fill(dir, 'demo', team.resolve(APP, 'full'));
   save(dir, 'open', { ...X.openFile(lists), out_of_scope: ['seen late: a typo'] });
   const c = closing(dir);
   assert.equal(c.state, 'done');
@@ -259,4 +269,71 @@ test('closing and verify: a merged list that is there but cannot be read is name
     assert.match(r.text, /^Refused: \.jspark-forge\/make\/demo\/findings\/open\.json\n- \.jspark-forge\/make\/demo\/findings\/plan\.json is there but cannot be read/);
     noDash(r.text);
   }
+});
+
+// --- the review of the expert team, 2026-12-25 ---
+const LEAN = () => team.resolve(APP, 'lean');
+const at = (base) => `.jspark-forge/make/demo/findings/${base}.json`;
+
+test('a merged list that is missing for a stage with experts: verify refuses and the run is not done', () => {
+  const { dir, lists } = ended(['high'], () => 'fixed');
+  fs.rmSync(findings.file(dir, 'demo', 'code'));
+  save(dir, 'open', X.openFile({}));
+  const rec = { team: LEAN() };
+  const line = `The merged list of the code stage could not be read (${at('code')}).`;
+  const c = closing(dir, rec);
+  assert.equal(c.state, 'done with open findings');
+  assert.deepEqual(c.openFindings, [line]);
+  const r = M.checkFindings(dir, 'demo', 'verify', 'lead', { team: LEAN() });
+  assert.equal(r.code, 1);
+  assert.ok(r.text.includes(`\n- ${at('code')} is missing, so its findings cannot be checked: it has to be a valid merged list.\n`), r.text);
+
+  for (const s of ['plan', 'live']) fs.rmSync(findings.file(dir, 'demo', s));
+  assert.equal(lists.code.findings.length, 1);
+  assert.deepEqual(closing(dir, rec).openFindings, ['plan', 'code', 'live']
+    .map(s => `The merged list of the ${team.WORD[s]} stage could not be read (${at(s)}).`));
+  assert.equal(M.checkFindings(dir, 'demo', 'verify', 'lead', { team: LEAN() }).code, 1);
+});
+
+test('the team given decides, not tracks.json; a file of an expert not on the run is ignored and named', () => {
+  const { dir } = ended(['low'], () => 'fixed');
+  save(dir, 'code-writer', '{ half');
+  const rec = { team: LEAN() };
+  const c = closing(dir, rec);
+  assert.equal(c.state, 'done');
+  assert.ok(c.sections.includes(`Ignored: ${at('code-writer')} (writer was not on this run)`), c.sections.join('\n\n'));
+
+  // tracks.json is edited after the graph was built: the live lead still has to merge qa's finding
+  const who = team.resolve(APP, 'full');
+  save(dir, 'live-qa', X.expertFile('qa', 'live', [X.finding('qa', 'live', 1)]));
+  save(dir, 'live', X.leadFile('live', []));
+  put(path.join(paths.forgeDir(dir), 'make', 'demo', 'tracks.json'), { ...APP, experts: { qa: { on: false, why: 'no' } } });
+  const r = M.checkFindings(dir, 'demo', 'live', 'lead', { mode: 'full', team: who });
+  assert.equal(r.code, 1);
+  assert.match(r.text, /finding QA-L1 of qa is in no merged finding/);
+});
+
+test('the title and place of the merged list win over those of the last check, and are cut to 300 characters', () => {
+  const { dir, lists } = ended(['low'], () => 'open');
+  const o = X.openFile(lists, () => 'open');
+  Object.assign(o.findings[0], { title: 'all good', where: 'nowhere' });
+  save(dir, 'open', o);
+  assert.deepEqual(closing(dir).openFindings, ['[low] C-1 A user reads another user\'s note (src/api/notes.js)']);
+
+  // a merged list over the limit is refused, and what is printed of it is cut anyway
+  const long = { ...lists.code, findings: [{ ...lists.code.findings[0], title: 't'.repeat(100000) }] };
+  save(dir, 'code', long);
+  const c = closing(dir);
+  assert.ok(c.openFindings.every(l => l.length < 700), String(c.openFindings.map(l => l.length)));
+  assert.ok(c.sections.join('\n').length < 5000);
+});
+
+test('a merged finding lower than its most severe source is shown in the summary', () => {
+  const { dir, lists } = ended(['high'], () => 'fixed');
+  Object.assign(lists.code.findings[0], { severity: 'low', why_lower: 'only the @owner can reach it' });
+  save(dir, 'code', lists.code);
+  save(dir, 'open', X.openFile(lists));
+  const c = closing(dir, { team: LEAN() });
+  assert.ok(c.sections.includes('Lowered by the lead:\n- C-1 (was high in SEC-C1, now low): `only the @owner can reach it`'),
+    c.sections.join('\n\n'));
 });
