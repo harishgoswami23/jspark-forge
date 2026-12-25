@@ -1411,9 +1411,9 @@ async function app(dir, n, id, sid, opts = {}) {
     let stopped = false;
     if (earlier && A.alive(earlier.pid)) {
       if (A.owns(earlier)) {
-        stopped = true;
         A.stop(earlier.pid);
         for (let i = 0; i < 50 && A.alive(earlier.pid); i++) sleep(100);
+        stopped = !A.alive(earlier.pid); // one that is still there keeps its port: no wait for it
       } else left = 'An earlier app of this step is recorded but its process is not that app any more; nothing was stopped.\n';
     }
     // "- replaces:": the app an earlier step started is stopped first, again only when it is still that app.
