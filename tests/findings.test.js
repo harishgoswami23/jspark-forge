@@ -313,3 +313,16 @@ test('tally: an open list that does not pass its check is not counted from', () 
   const t = F.tally(project({ 'code-security': sec(), 'code-performance': perf(), code, open: bad4 }), 'demo');
   assert.deepEqual([t.high.open, t.high.fixed, t.medium.fixed], [1, 0, 0]);
 });
+
+// Owner 2026-12-25 ("AI models keep finding bugs in one another"): on the list builders work from, a finding without
+// proof is low, whatever the expert called it.
+test('lead: a merged finding above low needs proof; lowered to low with why_lower it passes', () => {
+  const noProof = merged();
+  Object.assign(noProof.findings[1], { verified: false, proof: '' });
+  assert.deepEqual(lead(noProof), ['merged finding C-2 is medium without proof: a finding that is not verified, or has no proof, is low (say "no proof" in "why_lower").']);
+  Object.assign(noProof.findings[1], { severity: 'low', why_lower: 'no proof' });
+  assert.deepEqual(lead(noProof), []);
+  const unverified = merged();
+  unverified.findings[1].verified = false;
+  has(lead(unverified), /merged finding C-2 is medium without proof/);
+});

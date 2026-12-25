@@ -78,7 +78,7 @@ function checkFindings(dir, name, stage, expert, { mode } = {}) {
     : judge(dir, name, stage, expert, text, onRun);
   if (!r.problems.length) return say(0, r.ok());
   return say(1, [`Refused: ${team.findingsPath(name, base)}`, ...r.problems.map(p => `- ${p}`),
-    `Send these lines to the same expert (jspark-forge:${expert}), save its corrected JSON to that file, then run graph next.`,
+    `Run graph next: it hands the redo step out. Send these lines to the same expert (jspark-forge:${expert}), save its corrected JSON to that file, then report the redo step.`,
   ].join('\n'));
 }
 

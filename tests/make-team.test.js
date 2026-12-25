@@ -88,7 +88,7 @@ test('check-findings: a refusal has the file, one line per problem and what to d
   assert.match(r.text, /^Refused: \.jspark-forge\/make\/demo\/findings\/code-security\.json\n- finding SEC-C1 /);
   assert.match(r.text, /\n- finding SEC-C1 is high but not proven/);
   assert.match(r.text, /\n- finding SEC-C1: "where" names src\/gone\.js, which is not in the project\.\n/);
-  assert.match(r.text, /Send these lines to the same expert \(jspark-forge:security\), save its corrected JSON to that file, then run graph next\.\n$/);
+  assert.match(r.text, /Run graph next: it hands the redo step out\. Send these lines to the same expert \(jspark-forge:security\), save its corrected JSON to that file, then report the redo step\.\n$/);
   noDash(r.text);
 
   put(path.join(dir, 'src', 'gone.js'), '// here now\n');
@@ -99,7 +99,7 @@ test('check-findings: a missing file, an unknown stage, an expert that is not on
   const dir = project({ ...APP, experts: { writer: { on: false, why: 'no docs' } } });
   const missing = (base, helper) => ({ code: 1, text: `Refused: .jspark-forge/make/demo/findings/${base}.json\n`
     + '- the file is missing: save the expert\'s JSON block there, word for word.\n'
-    + `Send these lines to the same expert (jspark-forge:${helper}), save its corrected JSON to that file, then run graph next.\n` });
+    + `Run graph next: it hands the redo step out. Send these lines to the same expert (jspark-forge:${helper}), save its corrected JSON to that file, then report the redo step.\n` });
   assert.deepEqual(check(dir, 'code', 'security'), missing('code-security', 'security'));
   assert.deepEqual(check(dir, 'code', 'lead'), missing('code', 'lead'));
   assert.deepEqual(check(dir, 'verify', 'lead'), missing('open', 'lead'));
@@ -150,9 +150,9 @@ test('closing: a high finding open -> done with open findings; only medium open 
 });
 
 test('closing: a finding that is not verified is listed apart and does not count as open', () => {
-  const { dir } = ended(['medium'], () => 'not verified', { verified: false });
+  const { dir } = ended(['low'], () => 'not verified', { verified: false }); // without proof a merged finding is low
   const c = closing(dir);
-  const line = '[medium, not verified] C-1 A user reads another user\'s note (src/api/notes.js)';
+  const line = '[low, not verified] C-1 A user reads another user\'s note (src/api/notes.js)';
   assert.equal(c.state, 'done');
   assert.deepEqual(c.openFindings, [line]);
   assert.ok(c.sections.includes('Open findings: none'));

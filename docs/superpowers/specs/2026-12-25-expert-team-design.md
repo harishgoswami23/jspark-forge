@@ -30,7 +30,7 @@ and each is something JSPARK Forge can check or the charter can demand:
    other's findings.
 6. **One voice at the end.** A tech lead merges the findings: removes doubles, settles contradictions between experts
    (and writes which side won and why), ranks them. Builders get one list.
-7. **Never "clean" when it is not.** After the fixes, the same experts check their own findings again. Anything High
+7. **Never "clean" when it is not.** After the fixes, the lead checks again, once, by running each proof. Anything High
    that is still open makes the run end "done with open findings", named in the summary and on the board.
 
 ## The team
@@ -84,7 +84,7 @@ Ten new helpers; with the four existing ones the team is fourteen roles.
 - A stage with no expert switched on is left out of the graph.
 - `app-final` starts the app again, so it must stop the app that `app` left running: new field on an app step,
   `- replaces: <app step>` (stopped only when it is still that app, `app-step.js` `owns`).
-- Graph size: about 30 steps for a web app with all experts.
+- Graph size: 40 working steps and 22 on standby for a web app with the whole team (two tracks, with an install).
 
 ## Findings: one format, checked by JSPARK Forge
 
@@ -165,3 +165,24 @@ several times the tokens and time of a run today. `make start --team lean` (my c
 - The evidence rule can be met with invented proof. The re-check after fixes and the QA run against the real app are
   the counterweight; it is not a guarantee.
 - Cost, above.
+
+## Added by the owner after the plan (2026-12-25)
+
+The owner: "QA & bug finding should be done within the scope".
+
+- The scope of a run is its idea, `spec.md` and `plan.md`, and what was built from them. A finding is a defect, a risk
+  or a gap in that.
+- Something the idea did not ask for is not a finding: it goes to the list `out_of_scope`, is shown in the summary as a
+  suggestion, and is never worked on.
+- A real bug or security weakness in what was built is in scope also when no requirement names it.
+- The QA expert finds bugs in two passes: test cases from the spec, then a bug hunt with a fixed list.
+
+The owner: "AI models keep finding bugs in one another". So a run ends.
+
+- The stages are fixed: plan, code, running app, one last check. No expert asks for another round.
+- The last check (the lead) decides only on findings already listed and adds none; something new is a line "seen late:"
+  under `out_of_scope`.
+- A finding without proof never rises above low.
+- A failed check gets at most 2 fix rounds.
+- Only an open high finding ends a run "done with open findings" (as built, so does a findings list that cannot be
+  read, since nothing in it was checked).

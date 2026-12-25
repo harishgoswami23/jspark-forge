@@ -135,6 +135,10 @@ function checkLead(text, { stage, experts, codeIds = [] }) {
     if (!sources.length && !(f.verified === true && isText(f.proof))) {
       out.push(`${name} has no source and no proof: the lead adds a finding of its own only with "verified": true and a "proof".`);
     }
+    // Builders work from this list, so here a finding without proof is low, whatever its expert called it.
+    if (f.severity === 'medium' && !(f.verified === true && isText(f.proof))) {
+      out.push(`${name} is medium without proof: a finding that is not verified, or has no proof, is low (say "no proof" in "why_lower").`);
+    }
     if (top && SEVERITIES.includes(f.severity) && rank(f.severity) < rank(top.severity) && !isText(f.why_lower)) {
       out.push(`${name} is ${f.severity} but its source ${top.id} is ${top.severity}: keep the higher one, or say why in "why_lower".`);
     }
