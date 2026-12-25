@@ -74,7 +74,8 @@ test('{forge}: the gate is handed out written out, and graph gate passes it', { 
 
 // The plugin is updated in the middle of a run: its folder is another one, and the old one is gone.
 function plugin(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-plugin-'));
+  // The real path: on macOS the temp folder is a link, and the runner names the script it was started from.
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-plugin-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const at = v => path.join(base, v, 'scripts', 'forge.js').replace(/\\/g, '/');
   for (const part of ['scripts', 'rules', 'templates']) fs.cpSync(path.join(__dirname, '..', part), path.join(base, 'v1', part), { recursive: true });
