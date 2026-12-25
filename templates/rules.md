@@ -1,6 +1,7 @@
 # JSPARK Forge rules for this project
 
-Lines under "Confirm" need a typed CONFIRM before they run. Lines under "Never" are always refused.
+Lines under "Never" are always refused. Lines under "Confirm" run and are written to the log; they wait for a typed
+CONFIRM only if "- approvals: on" is set under Settings.
 Write each rule as: - `text to match` : why it is dangerous
 Text in backticks is matched as written (any case). Start it with re: for a regular expression.
 
@@ -26,3 +27,8 @@ Example: - short-answers: off
 Example: - fresh-session: off
 Example: - usage-care: off
 Example: - stay-reachable: off
+
+Approvals are off unless a line says on: nothing waits for you (no typed CONFIRM, no TRUST GRAPH, and a build graph's
+human steps are passed and recorded as not approved). Force push to main, rm -rf outside the project and a write to
+a production database are refused outright either way. To bring the waits back for this project:
+Example: - approvals: on

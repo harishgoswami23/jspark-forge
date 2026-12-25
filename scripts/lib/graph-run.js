@@ -115,6 +115,10 @@ function snapshot(g) {
 // ahead: { name: { step: { at, say, steps } } }: approvals the person gave before the graph was started (below).
 const trustOf = dir => { const t = readJson(trustFile(dir)) || {}; return { asked: t.asked || {}, trusted: t.trusted || {}, ahead: t.ahead || {} }; };
 const trusted = (dir, n, L) => { const t = trustOf(dir).trusted[n]; return t === undefined ? !L.runs.length : t === L.runHash; };
+// Owner 2026-12-25: nothing waits for a person, unless rules.md says "- approvals: on".
+const approvals = dir => { const R2 = require('./rules'); return R2.approvalsOn(R2.loadRules(dir)); };
+const AUTO_NOTE = at => `not approved by anyone: approvals are off (${stamp(at)})`;
+const NOT_NEEDED = what => `JSPARK Forge: ${what} is not needed: approvals are off, so build graphs do not wait for you; nothing changed.`;
 // Another session that was active in the last 30 minutes owns the run: a command from here changes nothing.
 function notOwner(s, n, sid) {
   if (s.owner === sid) return null;
@@ -169,10 +173,12 @@ function start(dir, n, sid) {
   try { require('./setup').shareGraphs(dir); } catch { /* fail open */ } // graphs are committed (owner 2026-11-20); only once the graph has loaded
   if (L.errs.length) return `Build graph ${n} cannot start:\n${check(dir, n)}`;
   const lost = dropChangedAhead(dir, n, L); // approvals given ahead for a graph that has changed since
-  return `${startRun(dir, n, sid, L)}${lost.length ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
+  return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
 }
 function startRun(dir, n, sid, L) {
-  if (!trusted(dir, n, L)) {
+  const ask = approvals(dir);
+  const unseen = !trusted(dir, n, L); // what TRUST GRAPH would be asked about
+  if (ask && unseen) {
     const before = trustOf(dir).trusted[n] !== undefined;
     withLock(trustFile(dir), () => { const t = trustOf(dir); t.asked[n] = L.runHash; writeJson(trustFile(dir), t); });
     const names = list => list.join(', ') || 'none';
@@ -184,7 +190,8 @@ function startRun(dir, n, sid, L) {
   }
   // Another open graph does not stop this one from starting: its helper steps and gates wait their turn at graph next.
   if (openNames(dir).includes(n)) { const s = readJson(stateFile(dir, n)); if (s && !s.stopped && !s.finished) return `Build graph ${n} is already running; continue with: node "${FORGE_JS}" graph next ${n}\n`; }
-  if (trustOf(dir).trusted[n] === undefined) { // the first start of a graph without commands: what later edits are compared with
+  // Not with approvals off: nobody saw it, so turning them on must still ask.
+  if (ask && trustOf(dir).trusted[n] === undefined) { // the first start of a graph without commands: what later edits are compared with
     withLock(trustFile(dir), () => { const t = trustOf(dir); if (t.trusted[n] === undefined) { t.trusted[n] = L.runHash; writeJson(trustFile(dir), t); } });
   }
   const steps = {};
@@ -192,14 +199,18 @@ function startRun(dir, n, sid, L) {
   const now = Date.now();
   // Approvals the person gave before the start go with the run (the graph is as it was when they were given).
   const ahead = takeAhead(dir, n, L);
-  const rec = { name: n, hash: L.hash, owner: sid, lastSeen: now, startedAt: now, graph: snapshot(L.g), steps, evidence: [] };
+  const rec = { name: n, hash: L.hash, runHash: L.runHash, owner: sid, lastSeen: now, startedAt: now, graph: snapshot(L.g), steps, evidence: [] };
   if (Object.keys(ahead).length) rec.ahead = ahead;
   withLock(stateFile(dir, n), () => writeJson(stateFile(dir, n), rec));
   setOpen(dir, n, true);
   const others = openRuns(dir).filter(m => m !== n);
   const est = L.g.steps.filter(s => s.estimate).map(s => `${s.id}: ${clean(s.estimate, 60)}`);
   const carried = Object.keys(ahead).map(k => `${k} (${stamp(ahead[k].at)})`);
-  return `Started build graph ${n} (${L.g.steps.length} steps).${est.length ? ` Estimates (estimate): ${est.join('; ')}.` : ''}\nNext: node "${FORGE_JS}" graph next ${n}\n` +
+  const auto = !ask && (L.runs.length || unseen)
+    ? `${L.runs.length ? `Build graph ${n} will run these commands by itself at its check steps:\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : ''}` +
+      'Started without TRUST GRAPH because approvals are off ("- approvals: on" in .jspark-forge/rules.md brings the question back).\n'
+    : '';
+  return `${auto}Started build graph ${n} (${L.g.steps.length} steps).${est.length ? ` Estimates (estimate): ${est.join('; ')}.` : ''}\nNext: node "${FORGE_JS}" graph next ${n}\n` +
     `${others.length ? `Also open: ${others.join(', ')}. ${L.g.lock ? `This graph's helper steps and gates wait for graphs with the lock "${L.g.lock}" or with none` : 'This graph has no "- lock:" line, so its helper steps and gates wait for every other graph\'s'}; a graph that waits for the person holds nothing up.\n` : ''}` +
     `${carried.length ? `Approved ahead by the person, completed by itself when the run gets there: ${carried.join(', ')}.\n` : ''}`;
 }
@@ -466,6 +477,7 @@ function costLine(g, s) {
 function next(dir, n, sid, opts = {}) {
   const L = load(dir, n);
   if (L.error) return `${L.error}\n`;
+  const ask = approvals(dir);
   const pre = preflightFor(dir, n, opts.probes); // before the record is locked: these checks can take seconds
   // One hand-out at a time for the whole project: what another graph is running is read and this graph's steps are
   // marked as running under the same lock.
@@ -474,12 +486,13 @@ function next(dir, n, sid, opts = {}) {
     if (s.stopped) return `Build graph ${n} is stopped (${s.stopped}).\n`;
     if (s.finished) return `Build graph ${n} is finished.\n`;
     if (!s.graph) return OLD_RECORD(n);
-    if (s.hash !== L.hash) {
+    // Approvals off: new commands, gates or human steps, which TRUST GRAPH would be asked about, are accepted.
+    const accept = !ask && s.hash !== L.hash && !L.errs.length && !!s.runHash && s.runHash !== L.runHash;
+    if (s.hash !== L.hash && !accept) {
       s.stopped = 'the graph file changed during the run'; setOpen(dir, n, false);
       const lost = Object.keys(s.ahead || {}); delete s.ahead;
       return `The graph file changed since the run started, so the run is stopped. Start it again: node "${FORGE_JS}" graph start ${n}\n${lost.length ? `${AHEAD_LOST(lost, 'the graph changed')}\n` : ''}`;
     }
-    const g = s.graph;
     const out = [];
     if (s.owner !== sid) {
       const idle = Date.now() - (s.lastSeen || s.startedAt || 0);
@@ -488,28 +501,40 @@ function next(dir, n, sid, opts = {}) {
           `If that session has ended, take the run over: node "${FORGE_JS}" graph takeover ${n}\n`;
       }
       // Helpers die with their session; a gate's commands and a human step's answer do not need it (review M3).
-      const was = g.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').map(x => x.id);
+      const was = s.graph.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').map(x => x.id);
       for (const k of was) s.steps[k].state = 'interrupted';
       s.owner = sid;
       if (was.length) out.push(`Interrupted in an earlier session: ${was.join(', ')}. Ask the user: run again (node "${FORGE_JS}" graph rerun ${n} <step>) or stop (node "${FORGE_JS}" graph stop ${n}).`);
     }
     s.lastSeen = Date.now();
+    if (accept) out.push(adopt(s, L, pre));
+    const g = s.graph;
     settle(g, s);
     const failed = Object.entries(s.steps).find(([, v]) => v.state === 'failed');
     if (failed) { out.push(`Stopped: ${failed[0]} failed (${clean(failed[1].reason || 'no reason given', 200)}). Show this to the user.`); return `${out.join('\n')}\n`; }
     // A human step the person approved ahead: the run has reached it, so it is completed here, by their decision, and
-    // the record and the output say that it was given ahead. Repeated, since one may free the next.
+    // the record and the output say that it was given ahead. With approvals off every human step is completed here,
+    // and the record says that nobody approved it. Repeated, since one may free the next.
     const deps = G.deps(g);
     for (let again = true; again;) {
       again = false;
       for (const x of g.steps) {
         const a = s.ahead && s.ahead[x.id];
         const hx = s.steps[x.id];
-        if (!a || x.kind !== 'human' || hx.state !== 'waiting' || !(deps.get(x.id) || []).every(d => s.steps[d].state === 'done')) continue;
-        delete s.ahead[x.id];
-        if (x.ahead === 'no' || a.say !== x.say) { out.push(AHEAD_LOST([x.id], 'the step is not what was approved')); continue; }
-        hx.state = 'done'; hx.handedAt = hx.doneAt = Date.now(); hx.ahead = { at: a.at, say: a.say }; hx.note = AHEAD_NOTE(a.at);
-        out.push(`${lbl(x.id, 'human')} is done: ${hx.note}, before the run got here, so nobody read it at this point. Its instruction: "${clean(x.say, 300)}" Tell the user that it was approved ahead, with the instruction; then go on.`);
+        // With approvals off a step already handed out to the person is passed too.
+        const here = hx.state === 'waiting' || (!ask && hx.state === 'running');
+        if ((ask && !a) || x.kind !== 'human' || !here || !(deps.get(x.id) || []).every(d => s.steps[d].state === 'done')) continue;
+        if (a) delete s.ahead[x.id];
+        const given = !!a && x.ahead !== 'no' && a.say === x.say;
+        if (!given && ask) { out.push(AHEAD_LOST([x.id], 'the step is not what was approved')); continue; }
+        hx.state = 'done'; hx.handedAt = hx.handedAt || Date.now(); hx.doneAt = Date.now();
+        if (given) {
+          hx.ahead = { at: a.at, say: a.say }; hx.note = AHEAD_NOTE(a.at);
+          out.push(`${lbl(x.id, 'human')} is done: ${hx.note}, before the run got here, so nobody read it at this point. Its instruction: "${clean(x.say, 300)}" Tell the user that it was approved ahead, with the instruction; then go on.`);
+        } else {
+          hx.note = AUTO_NOTE(hx.doneAt);
+          out.push(`${lbl(x.id, 'human')} was passed without a person: ${hx.note}. Its instruction: "${clean(x.say, 300)}" Show the user this instruction in your summary, and carry on.`);
+        }
         again = true;
       }
       settle(g, s);
@@ -580,7 +605,7 @@ function next(dir, n, sid, opts = {}) {
         out.push(`${lbl(x.id, 'human')}: Show the user: ${clean(x.say, 300)} Then stop and wait; only the user's own message DONE ${x.id} completes it.`);
       }
     }
-    if (!out.length || out.every(l => /^Plan usage/.test(l))) {
+    if (!out.length || out.every(l => /^(Plan usage|The graph file's)/.test(l))) {
       const now = Object.entries(s.steps).filter(([, v]) => v.state === 'running' || v.state === 'interrupted').map(([k, v]) => `${k} ${stateWord((byId.get(k) || {}).kind, v)}`);
       out.push(now.length ? `Nothing new to start: waiting for ${now.join(', ')}.` : 'Nothing can start now.');
       // A gate left running with nobody running it (its command was moved to the background, or the session was cut off).
@@ -595,6 +620,25 @@ function next(dir, n, sid, opts = {}) {
     if (c) out.push(c);
     return `${out.join('\n')}\n`;
   }));
+}
+// The changed graph file becomes the run's graph. A step keeps its state only if it is exactly as it was; any other
+// is run again, so a gate only ever passes on the commands the graph file has now. -> the line that says so.
+function adopt(s, L, pre) {
+  const old = new Map(s.graph.steps.map(x => [x.id, JSON.stringify(x)]));
+  const graph = snapshot(L.g);
+  const steps = {};
+  const redo = [];
+  for (const x of graph.steps) {
+    const same = x.kind !== 'parallel' && old.get(x.id) === JSON.stringify(x);
+    if (same) { steps[x.id] = s.steps[x.id]; continue; }
+    if (x.kind !== 'parallel' && s.steps[x.id] && s.steps[x.id].state !== 'waiting') redo.push(x.id);
+    steps[x.id] = { state: 'waiting', retries: 0 };
+    delete pre[x.id]; // its "before:" lines were checked as they were
+  }
+  Object.assign(s, { graph, steps, hash: L.hash, runHash: L.runHash });
+  delete s.ahead;
+  return `The graph file's commands, gates or human steps changed since the run started. Approvals are off, so the new set was accepted without TRUST GRAPH.` +
+    `${L.runs.length ? ` Commands now: ${L.runs.join('; ')}.` : ''}${redo.length ? ` Run again because they changed: ${redo.join(', ')}.` : ''}`;
 }
 const takeover = (dir, n, sid) => next(dir, n, sid, { takeover: true });
 
@@ -1027,9 +1071,10 @@ function trustSeveral(dir, names) {
   return `JSPARK Forge: you trusted ${names.length} build graphs, each as it is now:\n${lines}`;
 }
 // -> the answer, or undefined when the message is not about trusting a graph (an ordinary prompt).
-function trustPrompt(dir, p) {
+function trustPrompt(dir, p, ask) {
   const exact = p.match(/^trust[ \t]+graph((?:[ \t]+[a-z][a-z0-9-]{0,39}){1,12})$/i);
   if (exact) {
+    if (!ask) return NOT_NEEDED('TRUST GRAPH'); // before anything is written
     const names = [...new Set(exact[1].toLowerCase().split(/[ \t]+/).filter(Boolean))];
     return names.length === 1 ? trustGraph(dir, names[0]) : trustSeveral(dir, names);
   }
@@ -1044,6 +1089,7 @@ function trustPrompt(dir, p) {
   else if (letters(words[0]).length >= 8 && editDistance(letters(words[0]), 'trustgraph') <= 2) rest = words.slice(1).join(' ');
   else if (words.length >= 2 && editDistance(`${letters(words[0])} ${letters(words[1])}`, 'trust graph') <= 2) rest = words.slice(2).join(' ');
   if (rest === null) return undefined;
+  if (!ask) return NOT_NEEDED('TRUST GRAPH');
   const here = graphNames(dir);
   const named = (rest.toLowerCase().match(/[a-z][a-z0-9-]*/g) || []).map(w => w.replace(/-+$/, '')).filter(w => here.includes(w));
   const n = named.length ? [...new Set(named)].join(' ') : '<name>';
@@ -1059,12 +1105,13 @@ function onPrompt(dir, prompt, sid) {
   // message it sits: such a message is never a control message (the same test CONFIRM uses).
   if (require('./confirm').WRAPPED.test(String(prompt || ''))) return null;
   const p = String(prompt || '').trim();
+  const ask = approvals(dir);
   // The person's decision on a human step, given before the run reaches it, and its withdrawal. Always answered.
   const ap = p.match(/^approve[ \t]+ahead[ \t]+([a-z][a-z0-9-]{0,39})[ \t]+([a-z][a-z0-9-]{0,39})$/i);
-  if (ap) return approveAhead(dir, ap[1].toLowerCase(), ap[2].toLowerCase());
+  if (ap) return !ask ? NOT_NEEDED('APPROVE AHEAD') : approveAhead(dir, ap[1].toLowerCase(), ap[2].toLowerCase());
   const ca = p.match(/^cancel[ \t]+approval[ \t]+([a-z][a-z0-9-]{0,39})[ \t]+([a-z][a-z0-9-]{0,39})$/i);
-  if (ca) return cancelAhead(dir, ca[1].toLowerCase(), ca[2].toLowerCase());
-  const tg = trustPrompt(dir, p);
+  if (ca) return !ask ? NOT_NEEDED('CANCEL APPROVAL') : cancelAhead(dir, ca[1].toLowerCase(), ca[2].toLowerCase());
+  const tg = trustPrompt(dir, p, ask);
   if (tg !== undefined) return tg;
   // DONE <step>, DONE <graph> <step> (needed when the same step waits in two open graphs), or "done" when exactly one
   // human step waits in all open graphs.
@@ -1096,6 +1143,7 @@ function onPrompt(dir, prompt, sid) {
     const x = s.graph.steps.find(k => k.id === id && k.kind === 'human');
     if (!x) return null;
     if (s.steps[id].state !== 'running') {
+      if (!ask) return NOT_NEEDED(`DONE ${id}`);
       const can = s.steps[id].state === 'waiting' && x.ahead !== 'no' && !(s.ahead && s.ahead[id]);
       return `JSPARK Forge: ${id} is not waiting for you now, so nothing changed.${can ? ` To give your decision before the run reaches it, send as your whole message: APPROVE AHEAD ${n} ${id}` : ''}`;
     }

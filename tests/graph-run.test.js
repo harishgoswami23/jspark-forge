@@ -194,7 +194,7 @@ test('PreToolUse: forge-state never asks: an unclear line is refused with the si
   hook(dir, 'UserPromptSubmit', { prompt: 'CONFIRM git-reset-hard' });
   const still = pre("git reset --hard && echo '{}' > $D/graph-g.json; ls .jspark-forge");
   assert.equal(still.hookSpecificOutput.permissionDecision, 'deny', 'a CONFIRM for the other block does not let the unclear line through');
-  assert.equal(pre('git reset --hard').hookSpecificOutput.permissionDecision, 'ask', 'and its token was not spent');
+  assert.equal(pre('git reset --hard').hookSpecificOutput.permissionDecision, 'allow', 'and its token was not spent');
   const read = pre('cat .jspark-forge/state/graph-g.json | python -m json.tool');
   assert.ok(!read || !read.hookSpecificOutput || !read.hookSpecificOutput.permissionDecision, JSON.stringify(read));
 });

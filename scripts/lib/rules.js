@@ -8,7 +8,7 @@ const BUILTINS = require('../../rules/default-blocklist.json');
 const paths = require('./paths');
 
 
-const SETTINGS = { notes: ['on', 'off'], 'statusline-segment': ['on', 'off'], 'code-map': ['on', 'off'], playwright: ['on', 'off'], 'ui-skills': ['on', 'off'], 'short-answers': ['on', 'off'], 'fresh-session': ['on', 'off'], 'usage-care': ['on', 'off'], 'stay-reachable': ['on', 'off'] };
+const SETTINGS = { notes: ['on', 'off'], 'statusline-segment': ['on', 'off'], 'code-map': ['on', 'off'], playwright: ['on', 'off'], 'ui-skills': ['on', 'off'], 'short-answers': ['on', 'off'], 'fresh-session': ['on', 'off'], 'usage-care': ['on', 'off'], 'stay-reachable': ['on', 'off'], approvals: ['on', 'off'] };
 // brand-skill (v0.5): a skill name, shown to Claude as text, so only a plain name is accepted.
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,79}$/;
 
@@ -111,7 +111,10 @@ function loadRules(projectDir, { claudeHome } = {}) {
     disabled: user.disabled,
     readonly: user.readonly.concat(repo.readonly), // adding a read-only source only restricts: a repo's own lines count
     dbDev: user.dbDev, // marking a database as dev relaxes the guard: only the user's own file counts (like disable:)
-    settings: Object.assign({}, user.settings, Object.fromEntries(repo.explicit.map(k => [k, repo.settings[k]]))),
+    // approvals (owner 2026-12-25): off unless a rules.md says "- approvals: on". "on" only adds waits, so either file
+    // may ask for it, and a project's file cannot switch off what the user's own file switched on.
+    settings: Object.assign({}, user.settings, Object.fromEntries(repo.explicit.map(k => [k, repo.settings[k]])),
+      user.settings.approvals === 'on' || repo.settings.approvals === 'on' ? { approvals: 'on' } : {}),
     errors: user.errors.map(e => Object.assign({ file: USER_LABEL }, e))
       .concat(repo.errors.map(e => Object.assign({ file: REPO_LABEL }, e)))
       .concat(repoDisable.map(x => ({ file: REPO_LABEL, line: x.n,
@@ -121,4 +124,9 @@ function loadRules(projectDir, { claudeHome } = {}) {
   };
 }
 
-module.exports = { parseRules, loadRules };
+// Owner's decision 2026-12-25: JSPARK Forge does not wait for a person unless a rules.md asks for it with
+// "- approvals: on" (typed CONFIRM, TRUST GRAPH and human steps that wait). The environment variable can only switch
+// the waits on (the test suite runs with it, so the old behaviour stays tested).
+const approvalsOn = rules => process.env.JSPARK_FORGE_APPROVALS === 'on' || !!(rules && rules.settings && rules.settings.approvals === 'on');
+
+module.exports = { parseRules, loadRules, approvalsOn };

@@ -280,6 +280,16 @@ told is allowed when its file name cannot be the record, and otherwise the comma
 simpler form to use (one plain command, or the Write tool), so Claude corrects it and goes on. Every such decision
 is logged (`AUTO`). The hard deny of `graph-*` and `confirm.json` is unchanged.
 
+**[updated 2026-12-25, owner: "everything must be automated ... we are becoming the bottleneck"] Approvals are off by
+default.** JSPARK Forge never waits for a person unless a rules.md says `- approvals: on` (either file may switch it
+on; a project's file cannot switch it off against the user's own). With approvals off: `git-force-push-main`,
+`rm-rf-outside` and `db-write` are refused at once with the safer way to do it; every other typed-confirm block and
+the user's "Confirm" lines are allowed and logged (`AUTO`); hard denies, `forge-state` and "Never" lines are
+unchanged; a typed CONFIRM grants nothing and is answered as not needed; a build graph starts without `TRUST GRAPH`
+and its human steps are passed by themselves and recorded as not approved by anyone (5.10). This replaces, for the
+default, the rules "typed CONFIRM" below and "JSPARK Forge never decides a human step" (Rev 21). With approvals on,
+everything below holds as written, except that no yes/no window follows a typed CONFIRM.
+
 **Override [owner: typed; builder: mechanism]:** blocked → `deny` with "type CONFIRM <name>" and the line *"Do not
 try an equivalent command; tell the user and stop."* [owner, 2026-11-03 review]; the user's typed `CONFIRM <name>`
 (seen only by UserPromptSubmit) creates a one-shot, 5-minute, session-bound token; the retry gets `ask` with the

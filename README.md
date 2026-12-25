@@ -210,8 +210,20 @@ in what it shows are hidden on a best-effort basis: common shapes, not every sec
 
 ## What it blocks (published list)
 
-Each needs you to type `CONFIRM <name>` to allow it once (then Claude Code's normal yes/no prompt). When JSPARK Forge
-blocks something, Claude is told: *"Do not try an equivalent command; tell the user and stop."*
+**Nothing waits for you (the default).** JSPARK Forge does not stop a session to ask for your approval:
+
+- **Refused at once, with the safer way to do it:** `git-force-push-main`, `rm-rf-outside` and `db-write` (a write to a
+  production database), plus what was always refused (your home folder or a whole disk, the build-graph record,
+  read-only sources, your own "Never" lines). Claude is told the safer way and carries on with the rest.
+- **Allowed, and written to the action log as an `AUTO` line:** every other block in the table below, and your own
+  "Confirm" lines. A mistake by Claude with one of these (`git reset --hard`, `git clean -fdx`) is not stopped.
+- **Want the waits back?** Add `- approvals: on` under `## Settings` in `.jspark-forge/rules.md` (one project) or in
+  `~/.claude/jspark-forge/rules.md` (all of them). Then each block below needs you to type `CONFIRM <name>` to allow
+  it once (your typed CONFIRM is the approval: no yes/no window follows), a build graph asks for `TRUST GRAPH`, and
+  its human steps wait for you. A project's file can switch approvals on, never off against your own file.
+
+With approvals on, when JSPARK Forge blocks something Claude is told: *"Do not try an equivalent command; tell the
+user and stop."*
 
 | Name | Blocks |
 |---|---|
@@ -232,7 +244,7 @@ blocks something, Claude is told: *"Do not try an equivalent command; tell the u
 Bash, Git Bash, PowerShell and cmd forms are all matched (PowerShell from v0.1.1), also when one shell starts another
 (`powershell -Command "…"`, `bash -c "…"`, `cmd /c "…"`). Commands inside `$( )`, backticks, `if` / `for` blocks,
 `eval`, `find -exec` and PowerShell script blocks are checked too; a commit message is text, not a command. A command
-with two different blocks needs both CONFIRMs.
+with two different blocks needs both CONFIRMs (approvals on).
 
 Add your own in `.jspark-forge/rules.md` ("Confirm" or "Never" lines; commit it to share them with your team), or in
 `~/.claude/jspark-forge/rules.md` for every project. Switching a built-in block off (`- disable: chmod-wide`) works
@@ -392,6 +404,12 @@ it; JSPARK Forge keeps the record, so a crash, a usage limit or a new session pi
   - **Flaky is said out loud.** A test that failed and then passed with no change to the code is named as flaky
     every time. It is not counted as fixed.
   - **Cost as you go.** Every step ends with the time and tokens used so far.
+
+**Approvals off (the default):** a graph's commands run as soon as it starts, with no `TRUST GRAPH`; a step marked
+(human) is passed when the run gets there, recorded as "not approved by anyone", and its text is shown to you in
+Claude's summary. So a release step in a graph runs without your yes, and whoever can edit a graph file decides what
+runs: set `- approvals: on` in a project where that matters. What follows about `DONE`, `APPROVE AHEAD` and
+`TRUST GRAPH` is how it works with approvals on.
 
 What JSPARK Forge checks, what it guards, and what it can only ask for:
 - **Checked:** the graph is valid before it starts and is fixed for the run; a step's outputs are exactly the declared

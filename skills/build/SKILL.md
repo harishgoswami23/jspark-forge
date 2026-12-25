@@ -16,8 +16,9 @@ Run a build graph step by step. JSPARK Forge keeps the record and checks it; you
    those commits. Then run
    `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" graph check <name>` and fix what it reports.
 2. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" graph start <name>` (or `graph status <name>` to see a run in
-   progress). If it asks for `TRUST GRAPH <name>`, show the user the commands it lists and stop: only the user types
-   that. The user may also send it before you run `graph start`: JSPARK Forge then trusts the graph as it is and
+   progress). By default approvals are off: the graph starts at once and lists the commands it will run; go on to
+   step 3. Only where a rules.md says `- approvals: on` does it ask for `TRUST GRAPH <name>`: then show the user the
+   commands it lists and stop: only the user types that. The user may also send it before you run `graph start`: JSPARK Forge then trusts the graph as it is and
    shows them what they trusted. They may name several graphs in one message (`TRUST GRAPH <a> <b>`); if one cannot
    be trusted, none is, and the answer gives the exact text for the rest. Every `TRUST GRAPH` message gets an answer; if the user says theirs got none, run
    `/jspark-forge:doctor`.
@@ -41,7 +42,9 @@ Run a build graph step by step. JSPARK Forge keeps the record and checks it; you
      lines: read the log only when those are not enough. When the user asks how far a background gate has got, run
      `graph status <name>` (it says "31 of 63 tests done, 0 failed"); do not read the log for that. When a message
      names flaky tests, tell the user their names: a flaky test is not a fixed test.
-   - **human step:** show the user the instruction and stop. Only the user's own message `DONE <step>` completes it.
+   - **human step:** with approvals off (the default) the step is passed by itself and recorded as not approved by
+     anyone: do what the message says (keep its instruction text for your summary to the user, and carry on). With
+     `- approvals: on`: show the user the instruction and stop. Only the user's own message `DONE <step>` completes it.
      The user may give their decision before the run reaches a step, by typing `APPROVE AHEAD <name> <step>` as their
      whole message (and withdraw it with `CANCEL APPROVAL <name> <step>`). You never type, suggest sending on their
      behalf, or imitate either: when the user asks how to leave a build running, tell them the message and which

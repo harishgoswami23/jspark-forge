@@ -14,7 +14,7 @@ const memory = require('./lib/memory');
 const mapLayer = require('./lib/map');
 const graphRun = require('./lib/graph-run');
 const dialectOf = tool => (tool === 'PowerShell' ? 'ps' : 'bash');
-const { loadRules } = require('./lib/rules');
+const { loadRules, approvalsOn } = require('./lib/rules');
 const confirm = require('./lib/confirm');
 const shell = require('./lib/shell');
 const state = require('./lib/state');
@@ -148,6 +148,28 @@ const blockCtx = (dir, rules) => ({ projectDir: dir, home: os.homedir(), rules, 
   quarantine: paths.isGuest(dir) && !!(paths.guestMeta(dir) || {}).quarantine, repoRoot: paths.repoRoot(dir) });
 // A Never rule's id is confirmable only for its "took too long to check" hold; a real Never match is hard and never spends a token.
 const confirmableIds = rules => Object.keys(BUILTINS).concat(rules.confirm.map(r => r.id), rules.never.map(r => r.id));
+// Approvals off (owner 2026-12-25, the default): JSPARK Forge does not wait for a person. What typed CONFIRM used to
+// hold is allowed and logged, except these three, which are refused at once with the safer way to do it. Hard denies,
+// the record guard (unsure) and the user's Never rules are as before.
+const REFUSED_SAFER = {
+  'git-force-push-main': 'Push to a branch and open a pull request, or undo with a new commit (git revert) instead of rewriting the shared branch.',
+  'rm-rf-outside': 'Delete only what the task needs, inside the project, by naming those files or folders (never the project folder itself or .git).',
+  'db-write': 'Run it against a development database, or write the change as a migration file and leave applying it to production to the user.',
+};
+const refusedReason = h => `JSPARK Forge refused this: ${h.plain}. Nobody is asked to approve it, and no CONFIRM allows it. ` +
+  `${REFUSED_SAFER[h.id] || 'A "Never" rule in rules.md could not be checked in time, so it is held.'} Do not try an equivalent command. ` +
+  'Carry on with the rest of the work, and say in your summary what was refused.';
+// { blocks, passed }: the hits that still stop the command, and the ones let through.
+function withoutApprovals(rules, hits) {
+  const never = new Set(((rules && rules.never) || []).map(r => r.id));
+  const blocks = [], passed = [];
+  for (const h of hits) {
+    if (h.hard || h.unsure) blocks.push(h);
+    else if (REFUSED_SAFER[h.id] || never.has(h.id)) blocks.push(Object.assign({}, h, { hard: true, reason: refusedReason(h) }));
+    else passed.push(h);
+  }
+  return { blocks, passed };
+}
 const preTool = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
 const context = (ev, text) => ({ hookSpecificOutput: { hookEventName: ev, additionalContext: text } });
 const notesOn = dir => loadRules(dir).settings.notes !== 'off';
@@ -407,13 +429,20 @@ const handlers = {
       const n = waiting.remove(dir, x => x.source === 'reply' && x.session === input.session_id);
       if (n) lines.push(['WAIT', `${n} answered`]);
     }
-    const granted = confirm.grantFromPrompt(dir, input.session_id, prompt, confirmableIds(loadRules(dir)));
+    // Approvals off: a typed CONFIRM grants nothing, because nothing waits for one.
+    const promptRules = loadRules(dir);
+    const withApprovals = approvalsOn(promptRules);
+    const granted = withApprovals ? confirm.grantFromPrompt(dir, input.session_id, prompt, confirmableIds(promptRules)) : [];
     for (const id of granted) lines.push(['CONFIRM', `${id} granted`]);
     const say = id => (confirm.SESSION_LONG.has(id)
       ? `JSPARK Forge: the user typed CONFIRM ${id}. Matching actions are allowed for the rest of this session.`
-      : `JSPARK Forge: the user typed CONFIRM ${id}. The next matching action is allowed once within 5 minutes; ` +
-        'Claude Code will still ask the user for a final yes/no.');
+      : `JSPARK Forge: the user typed CONFIRM ${id}. The next matching action is allowed once within 5 minutes, with no further question.`);
     const parts = granted.map(say);
+    if (!withApprovals && confirm.isConfirmOnly(prompt)) {
+      parts.push('JSPARK Forge: CONFIRM is not needed: approvals are off, so nothing waits for one. Force push to main, rm -rf outside ' +
+        'the project and a write to a production database are refused outright; everything else that CONFIRM used to hold runs and ' +
+        'is logged. To bring typed CONFIRM back, add "- approvals: on" under "## Settings" in .jspark-forge/rules.md. Tell the user this in one line.');
+    }
     // A new user turn: pending offers to record are delivered again (design-v0.2 1.4).
     const sess = state.readSession(dir, input.session_id);
     sess.turn = (sess.turn || 0) + 1;
@@ -456,11 +485,18 @@ const handlers = {
     }
     const rules = loadRules(dir);
     const bctx = Object.assign(blockCtx(dir, rules), { auto: [] });
-    let hits = check(input, bctx, { all: true });
+    const auto = !approvalsOn(rules);
+    let hits = check(input, bctx, { all: true, keepDbWrite: auto });
     // A session-long CONFIRM (guest-quarantine) removes only its own hit: every other block in the same command is
     // still judged (Fable review H2: "npm test && git push --force origin main").
     // Issue 18: forge-state decides by itself where it used to ask; each such decision is in the log.
     const lines = bctx.auto.map(a => ['AUTO', `${a.id} ${a.decision} (${a.why}) :: ${String(a.matched || '')}`]);
+    if (auto) { // nothing waits for a person: let through what CONFIRM used to hold, and say so in the log
+      const { blocks, passed } = withoutApprovals(rules, hits);
+      const what = String((input.tool_input || {}).command || (input.tool_input || {}).file_path || '');
+      for (const id of new Set(passed.map(h => h.id))) lines.push(['AUTO', `${id} allowed (approvals are off) :: ${what}`]);
+      hits = blocks;
+    }
     for (const id of confirm.SESSION_LONG) {
       if (hits.some(h => h.id === id) && confirm.consume(dir, input.session_id, id)) {
         hits = hits.filter(h => h.id !== id);
@@ -485,7 +521,8 @@ const handlers = {
       const plains = ids.map(id => hits.find(h => h.id === id).plain);
       if (!r.hard && ids.every(id => confirm.has(dir, input.session_id, id))) {
         for (const id of ids) confirm.consume(dir, input.session_id, id);
-        const out = preTool('ask', `JSPARK Forge: you typed ${ids.map(id => `CONFIRM ${id}`).join(' and ')}, so this is allowed once: ${plains.join('; and ')}.`);
+        // The typed CONFIRM is the approval: no yes/no window after it (owner 2026-12-25).
+        const out = preTool('allow', `JSPARK Forge: you typed ${ids.map(id => `CONFIRM ${id}`).join(' and ')}, so this is allowed once: ${plains.join('; and ')}.`);
         const n = decisionNotes(dir, input); // allowed: the decisions about its files come with it (design-v0.2 1.3)
         if (n) out.hookSpecificOutput.additionalContext = n.text;
         return { lines: lines.concat(ids.map(id => ['CONFIRM', `${id} used :: ${what}`]), n ? [['DECISION', n.ids.join(',')]] : []), out };
@@ -1009,7 +1046,10 @@ function cliGraph(args) {
     // about is not run here.
     gate: () => graphRun.gate(dir, name, a3, sid, { blocked: cmd => {
       try {
-        const hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, loadRules(dir)), { all: true });
+        const rules = loadRules(dir);
+        const auto = !approvalsOn(rules);
+        let hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, rules), { all: true, keepDbWrite: auto });
+        if (auto) hits = withoutApprovals(rules, hits).blocks; // approvals off: only what is still refused holds a gate command
         return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
       } catch { return 'the block list could not check it'; }
     } }),

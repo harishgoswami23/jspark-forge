@@ -215,7 +215,7 @@ test('hook: deny, then CONFIRM db-write turns it into a one-time ask', () => {
   assert.equal(decision(first), 'deny');
   assert.match(first.hookSpecificOutput.permissionDecisionReason, /CONFIRM db-write/);
   hook(s, 'UserPromptSubmit', { prompt: 'CONFIRM db-write' });
-  assert.equal(decision(hook(s, 'PreToolUse', w)), 'ask');
+  assert.equal(decision(hook(s, 'PreToolUse', w)), 'allow');
   assert.equal(decision(hook(s, 'PreToolUse', w)), 'deny', 'one-shot');
 });
 
@@ -225,7 +225,7 @@ test('hook: a Bash psql write is held and confirmed the same way; a SELECT passe
   assert.equal(decision(hook(s, 'PreToolUse', bash('psql -h prod.example.com -c "select count(*) from users"'))), null);
   assert.equal(decision(hook(s, 'PreToolUse', bash('psql -h prod.example.com -c "update users set a = 1 where id = 2"'))), 'deny');
   hook(s, 'UserPromptSubmit', { prompt: 'CONFIRM db-write' });
-  assert.equal(decision(hook(s, 'PreToolUse', bash('psql -h prod.example.com -c "update users set a = 1 where id = 2"'))), 'ask');
+  assert.equal(decision(hook(s, 'PreToolUse', bash('psql -h prod.example.com -c "update users set a = 1 where id = 2"'))), 'allow');
 });
 
 test('a destructive statement on a production database needs one CONFIRM, not two (sql-destroy covers it)', () => {
