@@ -56,6 +56,14 @@ function parseRules(text) {
       } else if (m && key === 'brand-skill') {
         if (SKILL_NAME.test(m[2])) { out.settings[key] = m[2]; out.explicit.push(key); }
         else out.errors.push({ line: n, message: 'brand-skill takes one skill name (letters, digits, - _ . :)' });
+      } else if (m && key === 'approvals') {
+        // Review 2026-12-25 (M5): a line that asks for approvals must never leave them off by a slip. yes / true /
+        // enabled mean on; no / false / disabled mean off; anything else is taken as on, and reported.
+        const v = m[2].toLowerCase().replace(/^["']|["']$/g, '').replace(/\s+#.*$/, '').trim();
+        const off = /^(off|no|false|disabled)$/.test(v);
+        out.settings.approvals = off ? 'off' : 'on';
+        out.explicit.push(key);
+        if (!off && !/^(on|yes|true|enabled)$/.test(v)) out.errors.push({ line: n, message: 'approvals takes on or off; this line is read as on' });
       } else if (m && SETTINGS[key] && SETTINGS[key].includes(m[2].toLowerCase())) {
         out.settings[key] = m[2].toLowerCase();
         out.explicit.push(key);
@@ -127,6 +135,19 @@ function loadRules(projectDir, { claudeHome } = {}) {
 // Owner's decision 2026-12-25: JSPARK Forge does not wait for a person unless a rules.md asks for it with
 // "- approvals: on" (typed CONFIRM, TRUST GRAPH and human steps that wait). The environment variable can only switch
 // the waits on (the test suite runs with it, so the old behaviour stays tested).
-const approvalsOn = rules => process.env.JSPARK_FORGE_APPROVALS === 'on' || !!(rules && rules.settings && rules.settings.approvals === 'on');
+const approvalsOn = rules => /^(on|1|true|yes)$/i.test(String(process.env.JSPARK_FORGE_APPROVALS || '').trim())
+  || !!(rules && rules.settings && rules.settings.approvals === 'on');
+// Review 2026-12-25 (M1): once approvals are seen on in a session they stay on for that session, so removing the line
+// from a rules.md in the middle of a session (an edit Claude can make) does not take the waits away. A session that
+// starts after the line is gone has them off. rules: pass the loaded rules to save a second read.
+function approvalsFor(dir, session, rules) {
+  const state = require('./state');
+  let sess = null;
+  if (session) { try { sess = state.readSession(dir, session); } catch { /* fail open */ } }
+  if (sess && sess.approvalsOn) return true;
+  const on = approvalsOn(rules || loadRules(dir));
+  if (on && sess) { try { sess.approvalsOn = true; state.writeSession(dir, session, sess); } catch { /* fail open */ } }
+  return on;
+}
 
-module.exports = { parseRules, loadRules, approvalsOn };
+module.exports = { parseRules, loadRules, approvalsOn, approvalsFor };

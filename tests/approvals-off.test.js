@@ -20,10 +20,10 @@ function project(rules) {
   if (rules) fs.writeFileSync(path.join(dir, '.jspark-forge', 'rules.md'), rules);
   return dir;
 }
-function hook(dir, event, input, approvals = '') {
+function hook(dir, event, input, approvals = '', sid = SID) {
   const env = Object.assign({}, process.env, { CLAUDE_PROJECT_DIR: dir, JSPARK_FORGE_APPROVALS: approvals });
   const r = spawnSync(process.execPath, [FORGE, event], { encoding: 'utf8', env,
-    input: JSON.stringify(Object.assign({ session_id: SID, cwd: dir, hook_event_name: event }, input)) });
+    input: JSON.stringify(Object.assign({ session_id: sid, cwd: dir, hook_event_name: event }, input)) });
   return r.stdout ? JSON.parse(r.stdout) : null;
 }
 const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
@@ -121,5 +121,48 @@ test('the environment variable can switch approvals on, never off', () => {
   assert.equal(decision(hook(dir, 'PreToolUse', bash('git reset --hard'), 'off')), 'deny');
   const plain = project();
   assert.equal(decision(hook(plain, 'PreToolUse', bash('git reset --hard'), 'on')), 'deny');
-  assert.equal(decision(hook(plain, 'PreToolUse', bash('git reset --hard'), '')), null);
+  assert.equal(decision(hook(plain, 'PreToolUse', bash('git reset --hard'), '', 'c3d4e5f6-0000-0000-0000-000000000000')), null, 'another session, without it');
+});
+
+// Review 2026-12-25.
+test('M1: approvals seen on in a session stay on for that session, even if the line is removed from rules.md', () => {
+  const dir = project('## Settings\n- approvals: on\n');
+  assert.equal(decision(hook(dir, 'PreToolUse', bash('git reset --hard'))), 'deny');
+  fs.writeFileSync(path.join(dir, '.jspark-forge', 'rules.md'), '## Settings\n');
+  const same = hook(dir, 'PreToolUse', bash('git reset --hard'));
+  assert.equal(decision(same), 'deny', 'the same session still waits for a typed CONFIRM');
+  assert.match(reason(same), /CONFIRM git-reset-hard/);
+  assert.equal(decision(hook(dir, 'PreToolUse', bash('git reset --hard'), '', 'b2c3d4e5-0000-0000-0000-000000000000')), null, 'a new session reads the file as it is');
+});
+
+test('M5: a line that asks for approvals never leaves them off by a slip', () => {
+  for (const v of ['yes', 'true', '"on"', 'enabled', 'on # keep', 'On', 'maybe']) {
+    const dir = project(`## Settings\n- approvals: ${v}\n`);
+    assert.equal(decision(hook(dir, 'PreToolUse', bash('git reset --hard'))), 'deny', v);
+  }
+  for (const v of ['off', 'no', 'false']) {
+    const dir = project(`## Settings\n- approvals: ${v}\n`);
+    assert.equal(decision(hook(dir, 'PreToolUse', bash('git reset --hard'))), null, v);
+  }
+  for (const env of ['ON', '1', 'true']) assert.equal(decision(hook(project(), 'PreToolUse', bash('git reset --hard'), env)), 'deny', env);
+});
+
+test('the log says "allowed" only for a command that ran; a refusal names every safer way', () => {
+  const dir = project();
+  const both = hook(dir, 'PreToolUse', bash('git clean -fdx && rm -rf ../other && git push --force origin main'));
+  assert.equal(decision(both), 'deny');
+  assert.match(reason(both), /inside the project/);
+  assert.match(reason(both), /pull request/);
+  assert.doesNotMatch(logText(dir), /AUTO +git-clean-fdx allowed/, 'nothing ran, so nothing is logged as allowed');
+  hook(dir, 'PreToolUse', bash('psql -h db.example.com -d app -c "DROP TABLE users"'));
+  assert.doesNotMatch(logText(dir), /AUTO +sql-destroy allowed/);
+  const mcp = hook(dir, 'PreToolUse', { tool_name: 'mcp__notes__save', tool_input: { text: 'DROP TABLE users' } });
+  assert.equal(decision(mcp), null);
+  assert.match(logText(dir), /AUTO +sql-destroy allowed[^\n]*DROP TABLE users/, 'the statement is in the log line');
+});
+
+test("a user's Confirm line named like a built-in property is allowed like any other", () => {
+  const dir = project('## Confirm\n- `constructor` : a word that is also a property name\n');
+  const o = hook(dir, 'PreToolUse', bash('echo constructor'));
+  assert.equal(decision(o), null, reason(o));
 });

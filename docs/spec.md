@@ -286,7 +286,11 @@ on; a project's file cannot switch it off against the user's own). With approval
 `rm-rf-outside` and `db-write` are refused at once with the safer way to do it; every other typed-confirm block and
 the user's "Confirm" lines are allowed and logged (`AUTO`); hard denies, `forge-state` and "Never" lines are
 unchanged; a typed CONFIRM grants nothing and is answered as not needed; a build graph starts without `TRUST GRAPH`
-and its human steps are passed by themselves and recorded as not approved by anyone (5.10). This replaces, for the
+and its human steps are passed by themselves and recorded as not approved by anyone (5.10); a graph file changed
+during a run is taken over, the changed steps and those that depend on them run again, and the record keeps the
+earlier runs and the change. Approvals seen on in a session stay on for that session. A value of `approvals` that is
+not clearly "off" is read as on. Guest-mode commands (`guest-quarantine`) run and are logged; they are held only with
+approvals on. This replaces, for the
 default, the rules "typed CONFIRM" below and "JSPARK Forge never decides a human step" (Rev 21). With approvals on,
 everything below holds as written, except that no yes/no window follows a typed CONFIRM.
 

@@ -131,7 +131,7 @@ test('a human step already waiting when approvals are turned off is passed at th
   cli(dir, ['next', 'g']);
   assert.equal(st(dir).steps.decide.state, 'running');
   fs.unlinkSync(path.join(dir, '.jspark-forge', 'rules.md'));
-  assert.match(cli(dir, ['next', 'g']), /Step decide \(human\) was passed without a person/);
+  assert.match(cli(dir, ['takeover', 'g'], 'ga-2'), /Step decide \(human\) was passed without a person/);
   assert.equal(st(dir).steps.decide.state, 'done');
 });
 
@@ -143,9 +143,9 @@ test('gate commands changed mid-run are accepted and said; only the new commands
   cli(dir, ['next', 'g']);
   writeGraph(dir, gates('node -p 1'));
   const n = cli(dir, ['next', 'g']);
-  assert.match(n, /commands, gates or human steps changed.*approvals are off.*accepted/i);
+  assert.match(n, /Changed while running, taken over without anyone's approval at .*Approvals are off.*Tell the user/);
   assert.match(n, /node -p 1/);
-  assert.match(n, /Run again because they changed: check\./);
+  assert.match(n, /run again: check, last\./, 'the step after it was handed out, so it runs again too');
   assert.match(n, /Step check \(gate\): Run each command/);
   ran(dir, 'node --version');
   assert.equal(st(dir).steps.check.state, 'running', 'the old command does not pass the gate');
@@ -168,4 +168,137 @@ test('"- approvals: on" in rules.md brings the waits back: start asks for TRUST 
   cli(dir, ['start', 'g']);
   assert.match(cli(dir, ['next', 'g']), /only the user's own message DONE decide completes it/);
   assert.equal(st(dir).steps.decide.state, 'running');
+});
+
+const status = dir => cli(dir, ['status', 'g']);
+const failing = 'node -e "process.exit(1)"';
+const one = cmd => `# Graph: g
+## tests (gate)
+- run: ${cmd}
+`;
+
+test('a failed gate that is changed and then passes keeps its failed run, and the record says what was taken over', () => {
+  const dir = project({ g: one(failing) });
+  cli(dir, ['start', 'g']);
+  cli(dir, ['next', 'g']);
+  cli(dir, ['gate', 'g', 'tests']);
+  assert.equal(st(dir).steps.tests.state, 'failed');
+  writeGraph(dir, one('node --version'));
+  const n = cli(dir, ['next', 'g']);
+  const line = /Changed while running, taken over without anyone's approval at \d{4}-\d\d-\d\d \d\d:\d\d: tests \(was: node -e "process\.exit\(1\)"; now: node --version\)/;
+  assert.match(n, line);
+  assert.match(n, /Tell the user/);
+  cli(dir, ['gate', 'g', 'tests']);
+  const v = st(dir).steps.tests;
+  assert.equal(v.state, 'done');
+  assert.deepEqual(v.runs.map(r => r.exit), [1, 0]);
+  assert.match(v.reason, /exited 1/);
+  assert.equal(st(dir).adopted.length, 1);
+  const out = status(dir);
+  assert.match(out, line);
+  assert.match(out, /- tests: done \(earlier: .*exited 1/);
+  assert.match(out, /run 1, full, .*exit 1/);
+});
+
+const chain = (build, extra = true) => `# Graph: g
+## build (gate)
+- run: ${build}
+
+## lint (gate)
+- run: node -p 2
+
+${extra ? `## tests (gate)\n- after: build\n- run: node -p 3\n\n## sign (human)\n- after: tests\n- say: Sign it.\n\n` : ''}## ship (gate)\n- after: ${extra ? 'sign' : 'build'}\n- run: node -p 4\n`;
+
+const upToShip = dir => {
+  cli(dir, ['start', 'g']);
+  cli(dir, ['next', 'g']);
+  ran(dir, 'node -p 1'); ran(dir, 'node -p 2');
+  cli(dir, ['next', 'g']);
+  ran(dir, 'node -p 3');
+  cli(dir, ['next', 'g']);
+};
+
+test('every step that depends on a changed step runs again, also one that was running; the others stay', () => {
+  const dir = project({ g: chain('node -p 1') });
+  upToShip(dir);
+  assert.equal(st(dir).steps.ship.state, 'running');
+  writeGraph(dir, chain('node -p 10'));
+  const n = cli(dir, ['next', 'g']);
+  assert.match(n, /run again: build, tests, sign, ship\./);
+  const v = st(dir).steps;
+  assert.deepEqual([v.build.state, v.lint.state, v.tests.state, v.sign.state, v.ship.state], ['running', 'done', 'waiting', 'waiting', 'waiting']);
+  assert.equal(v.tests.runs.length, 1, 'its history is kept');
+});
+
+test('a gate and a human step taken out of the file mid-run are named and kept with their state', () => {
+  const dir = project({ g: chain('node -p 1') });
+  cli(dir, ['start', 'g']);
+  cli(dir, ['next', 'g']);
+  ran(dir, 'node -p 1'); ran(dir, 'node -p 2');
+  cli(dir, ['next', 'g']);
+  hook(dir, 'PostToolUseFailure', { tool_name: 'Bash', tool_input: { command: 'node -p 3' }, error: 'Command failed with exit code 1' });
+  assert.equal(st(dir).steps.tests.state, 'failed');
+  writeGraph(dir, chain('node -p 1', false));
+  const n = cli(dir, ['next', 'g']);
+  assert.match(n, /removed: tests \(had failed\), sign \(was waiting\)/);
+  assert.match(status(dir), /removed: tests \(had failed\), sign \(was waiting\)/);
+  const a = st(dir).adopted[0];
+  assert.deepEqual(a.removed.map(x => [x.id, x.state]), [['tests', 'failed'], ['sign', 'waiting']]);
+  assert.equal(a.removed[0].runs.length, 1);
+});
+
+const REFUSE = `# Graph: g
+## risky (gate)
+- run: node -p 1
+
+## after (gate)
+- after: risky
+- run: node -p 2
+
+## other (gate)
+- run: node -p 3
+`;
+const inProcess = (value, fn) => {
+  const was = process.env.JSPARK_FORGE_APPROVALS;
+  process.env.JSPARK_FORGE_APPROVALS = value;
+  try { return fn(require('../scripts/lib/graph-run')); } finally { process.env.JSPARK_FORGE_APPROVALS = was; }
+};
+const refusing = { write: () => {}, blocked: () => 'refused: that is never run' };
+
+test('a gate command that is refused fails the gate, the run carries on with what does not depend on it, then stops', () => {
+  const dir = project({ g: REFUSE });
+  cli(dir, ['start', 'g']);
+  cli(dir, ['next', 'g']);
+  const r = inProcess('', G => G.gate(dir, 'g', 'risky', SID, refusing));
+  assert.match(r, /refused: that is never run/);
+  assert.match(r, /Tell the user.*does not depend on/);
+  assert.doesNotMatch(r, /Bash tool instead/);
+  assert.equal(st(dir).steps.risky.state, 'failed');
+  assert.match(st(dir).steps.risky.reason, /refused: that is never run/);
+  assert.doesNotMatch(cli(dir, ['next', 'g']), /Stopped:/);
+  ran(dir, 'node -p 3');
+  const end = cli(dir, ['next', 'g']);
+  assert.match(end, /risky.*refused: that is never run/);
+  assert.match(end, /Not run.*after/);
+  assert.match(st(dir).stopped, /risky/);
+});
+
+test('with approvals on a refused gate command is still left to the Bash tool, and the gate stays running', () => {
+  const dir = project({ g: REFUSE });
+  cli(dir, ['start', 'g']);
+  cli(dir, ['next', 'g']);
+  const r = inProcess('on', G => G.gate(dir, 'g', 'risky', SID, refusing));
+  assert.match(r, /run that command with the Bash tool instead/);
+  assert.equal(st(dir).steps.risky.state, 'running');
+});
+
+test('approvals seen on in a session stay on for it when the line is removed; a new session has them off', () => {
+  const dir = project({ g: gates() });
+  approvalsOn(dir);
+  assert.match(cli(dir, ['start', 'g']), /TRUST GRAPH g/);
+  fs.unlinkSync(path.join(dir, '.jspark-forge', 'rules.md'));
+  assert.match(cli(dir, ['start', 'g']), /send exactly this as your whole message: TRUST GRAPH g/);
+  assert.match(said(dir, 'TRUST GRAPH g'), /you trusted/);
+  const other = project({ g: gates() });
+  assert.match(cli(other, ['start', 'g'], 'ga-9'), /because approvals are off/);
 });

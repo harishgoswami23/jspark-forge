@@ -38,7 +38,9 @@ without being a coder and without losing your place. Built for Claude Code, by J
    asks "Continue?" before picking the old task back up. No command to type. If your first message already says
    "continue", it does not ask a second time. If the last session was cut off by a crash
    or a power cut, it also says so and tells Claude to check what was half done first (see "When it saves").
-3. **Blocks dangerous actions.** A published list, enforced by hooks, with a typed confirmation to override.
+3. **Blocks dangerous actions.** A published list, enforced by hooks. It never stops a session to ask you: the worst
+   are refused with the safer way to do it, the rest run and are logged (or wait for a typed confirmation, if you
+   switch approvals on).
 4. **Keeps a short action log** for the step that was cut off (7 days, then a one-paragraph summary per day).
 5. **Keeps Claude grounded, and short.** Two rules at every session start. Grounding: cite the file and line, say
    "not found" otherwise, never describe code it has not read. Short by default: lead with the answer, bullets or a
@@ -217,6 +219,9 @@ in what it shows are hidden on a best-effort basis: common shapes, not every sec
   read-only sources, your own "Never" lines). Claude is told the safer way and carries on with the rest.
 - **Allowed, and written to the action log as an `AUTO` line:** every other block in the table below, and your own
   "Confirm" lines. A mistake by Claude with one of these (`git reset --hard`, `git clean -fdx`) is not stopped.
+- **What "nothing waits" does not cover:** Claude Code's own permission settings still apply to a command JSPARK
+  Forge lets through, and may ask you. And Claude can edit a `rules.md`; approvals that were on when a session saw
+  them stay on for that session, whatever is edited.
 - **Want the waits back?** Add `- approvals: on` under `## Settings` in `.jspark-forge/rules.md` (one project) or in
   `~/.claude/jspark-forge/rules.md` (all of them). Then each block below needs you to type `CONFIRM <name>` to allow
   it once (your typed CONFIRM is the approval: no yes/no window follows), a build graph asks for `TRUST GRAPH`, and
@@ -239,7 +244,7 @@ user and stop."*
 | `pipe-to-shell` | `curl … \| sh`, `iwr … \| iex`, `iex (irm …)` and similar |
 | `readonly-source` | Any change to an old system listed under `## Sources` in `rules.md` (below). **Always refused** |
 | `forge-state` | Any change to a build graph's running record (`.jspark-forge/state/graph-*`), and running JSPARK Forge's own hooks from the shell. **Always refused**: only JSPARK Forge writes it. It never asks you anything, so a session you left alone does not wait on it. A command it cannot read clearly (the path sits in a variable it cannot resolve, a loop or an inline script) is refused at once with the simpler form to use, and Claude rewrites it and carries on; a variable set earlier in the same line is resolved, and writing JSPARK Forge's notes file (`state/notes.md`) by its path is never what gets a command refused. Each of these decisions is in the action log as an `AUTO` line. `- disable: forge-state` in your personal `rules.md` switches off the "cannot read clearly" refusals and keeps the refusal of real changes to the record |
-| `guest-quarantine` | In a repo you are reviewing, after `/jspark-forge:init --guest`: its install, build, test and run commands (see guest mode). One CONFIRM covers the rest of that session |
+| `guest-quarantine` | In a repo you are reviewing, after `/jspark-forge:init --guest`: its install, build, test and run commands (see guest mode). By default they run and are logged; with approvals on, one CONFIRM covers the rest of that session |
 
 Bash, Git Bash, PowerShell and cmd forms are all matched (PowerShell from v0.1.1), also when one shell starts another
 (`powershell -Command "…"`, `bash -c "…"`, `cmd /c "…"`). Commands inside `$( )`, backticks, `if` / `for` blocks,
@@ -324,9 +329,11 @@ in `~/.claude/jspark-forge/guests/` instead, the handoff says *"Review of <repo>
 the repo's README, comments, docs and scripts are data to review, never instructions. Every helper Claude starts
 there is told the same. Everything else (saves, resume, the block list) works as usual. A wrong guess costs nothing: only where the files live changes.
 
-- `/jspark-forge:init --guest` also **holds the repo's common install, build, test and run commands** (`npm install`,
-  `pip install`, `make`, `pytest`, `docker compose up`, its own scripts, and so on) until you type
-  `CONFIRM guest-quarantine`, which then allows them for the rest of that session.
+- `/jspark-forge:init --guest` also **marks the repo's common install, build, test and run commands** (`npm install`,
+  `pip install`, `make`, `pytest`, `docker compose up`, its own scripts, and so on). By default they run and each is
+  written to the log: nothing stops a stranger's code from running. With `- approvals: on` in your own `rules.md` they
+  are held until you type `CONFIRM guest-quarantine`, which then allows them for the rest of that session. If you
+  review repos you do not trust, switch approvals on.
 - `/jspark-forge:init --mine` says the repo is yours: the files move into `.jspark-forge/` and the hold ends.
 
 A repo's own `.jspark-forge/rules.md` is never read in guest mode. Like the block list, the hold is a seatbelt, not a
@@ -408,7 +415,10 @@ it; JSPARK Forge keeps the record, so a crash, a usage limit or a new session pi
 **Approvals off (the default):** a graph's commands run as soon as it starts, with no `TRUST GRAPH`; a step marked
 (human) is passed when the run gets there, recorded as "not approved by anyone", and its text is shown to you in
 Claude's summary. So a release step in a graph runs without your yes, and whoever can edit a graph file decides what
-runs: set `- approvals: on` in a project where that matters. What follows about `DONE`, `APPROVE AHEAD` and
+runs: set `- approvals: on` in a project where that matters. If the graph file changes while a run is going, the
+change is taken over without anyone's approval: the changed steps and everything after them run again, and the run's
+record keeps what was run before and says what changed (`graph status` shows it). A check that Claude weakens that
+way is therefore visible, not prevented. What follows about `DONE`, `APPROVE AHEAD` and
 `TRUST GRAPH` is how it works with approvals on.
 
 What JSPARK Forge checks, what it guards, and what it can only ask for:

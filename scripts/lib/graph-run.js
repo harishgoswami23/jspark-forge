@@ -116,7 +116,7 @@ function snapshot(g) {
 const trustOf = dir => { const t = readJson(trustFile(dir)) || {}; return { asked: t.asked || {}, trusted: t.trusted || {}, ahead: t.ahead || {} }; };
 const trusted = (dir, n, L) => { const t = trustOf(dir).trusted[n]; return t === undefined ? !L.runs.length : t === L.runHash; };
 // Owner 2026-12-25: nothing waits for a person, unless rules.md says "- approvals: on".
-const approvals = dir => { const R2 = require('./rules'); return R2.approvalsOn(R2.loadRules(dir)); };
+const approvals = (dir, sid) => require('./rules').approvalsFor(dir, sid); // once seen on, on for that session
 const AUTO_NOTE = at => `not approved by anyone: approvals are off (${stamp(at)})`;
 const NOT_NEEDED = what => `JSPARK Forge: ${what} is not needed: approvals are off, so build graphs do not wait for you; nothing changed.`;
 // Another session that was active in the last 30 minutes owns the run: a command from here changes nothing.
@@ -173,10 +173,10 @@ function start(dir, n, sid) {
   try { require('./setup').shareGraphs(dir); } catch { /* fail open */ } // graphs are committed (owner 2026-11-20); only once the graph has loaded
   if (L.errs.length) return `Build graph ${n} cannot start:\n${check(dir, n)}`;
   const lost = dropChangedAhead(dir, n, L); // approvals given ahead for a graph that has changed since
-  return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
+  return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir, sid) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
 }
 function startRun(dir, n, sid, L) {
-  const ask = approvals(dir);
+  const ask = approvals(dir, sid);
   const unseen = !trusted(dir, n, L); // what TRUST GRAPH would be asked about
   if (ask && unseen) {
     const before = trustOf(dir).trusted[n] !== undefined;
@@ -477,7 +477,7 @@ function costLine(g, s) {
 function next(dir, n, sid, opts = {}) {
   const L = load(dir, n);
   if (L.error) return `${L.error}\n`;
-  const ask = approvals(dir);
+  const ask = approvals(dir, sid);
   const pre = preflightFor(dir, n, opts.probes); // before the record is locked: these checks can take seconds
   // One hand-out at a time for the whole project: what another graph is running is read and this graph's steps are
   // marked as running under the same lock.
@@ -510,7 +510,8 @@ function next(dir, n, sid, opts = {}) {
     if (accept) out.push(adopt(s, L, pre));
     const g = s.graph;
     settle(g, s);
-    const failed = Object.entries(s.steps).find(([, v]) => v.state === 'failed');
+    // A gate command that was refused (approvals off) does not stop the run at once: the rest goes on first.
+    const failed = Object.entries(s.steps).find(([, v]) => v.state === 'failed' && (ask || !v.refused));
     if (failed) { out.push(`Stopped: ${failed[0]} failed (${clean(failed[1].reason || 'no reason given', 200)}). Show this to the user.`); return `${out.join('\n')}\n`; }
     // A human step the person approved ahead: the run has reached it, so it is completed here, by their decision, and
     // the record and the output say that it was given ahead. With approvals off every human step is completed here,
@@ -527,7 +528,7 @@ function next(dir, n, sid, opts = {}) {
         if (a) delete s.ahead[x.id];
         const given = !!a && x.ahead !== 'no' && a.say === x.say;
         if (!given && ask) { out.push(AHEAD_LOST([x.id], 'the step is not what was approved')); continue; }
-        hx.state = 'done'; hx.handedAt = hx.handedAt || Date.now(); hx.doneAt = Date.now();
+        hx.state = 'done'; hx.handedAt = hx.doneAt = Date.now();
         if (given) {
           hx.ahead = { at: a.at, say: a.say }; hx.note = AHEAD_NOTE(a.at);
           out.push(`${lbl(x.id, 'human')} is done: ${hx.note}, before the run got here, so nobody read it at this point. Its instruction: "${clean(x.say, 300)}" Tell the user that it was approved ahead, with the instruction; then go on.`);
@@ -550,6 +551,13 @@ function next(dir, n, sid, opts = {}) {
     const byId = new Map(g.steps.map(x => [x.id, x]));
     const ready = G.order(g).map(id => byId.get(id))
       .filter(x => x.kind !== 'parallel' && s.steps[x.id].state === 'waiting' && (deps.get(x.id) || []).every(d => s.steps[d].state === 'done'));
+    const refused = Object.keys(s.steps).filter(k => s.steps[k].state === 'failed');
+    if (refused.length && !ready.length && !Object.values(s.steps).some(v => v.state === 'running' || v.state === 'interrupted')) {
+      s.stopped = `refused: ${refused.join(', ')}`; setOpen(dir, n, false);
+      const left = g.steps.filter(x => x.kind !== 'parallel' && s.steps[x.id].state === 'waiting').map(x => x.id);
+      return `${out.concat([`Build graph ${n} is stopped. ${refused.map(k => `${k} failed: ${clean(s.steps[k].reason, 300)}`).join('; ')}.` +
+        `${left.length ? ` Not run, because they depend on it: ${left.join(', ')}.` : ''} Everything else is done. Tell the user.`]).join('\n')}\n`;
+    }
     const pct = planPct(dir, sid);
     let running = g.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').length;
     let capSaid = false, unknownSaid = false;
@@ -605,7 +613,7 @@ function next(dir, n, sid, opts = {}) {
         out.push(`${lbl(x.id, 'human')}: Show the user: ${clean(x.say, 300)} Then stop and wait; only the user's own message DONE ${x.id} completes it.`);
       }
     }
-    if (!out.length || out.every(l => /^(Plan usage|The graph file's)/.test(l))) {
+    if (!out.length || out.every(l => /^(Plan usage|Changed while running)/.test(l))) {
       const now = Object.entries(s.steps).filter(([, v]) => v.state === 'running' || v.state === 'interrupted').map(([k, v]) => `${k} ${stateWord((byId.get(k) || {}).kind, v)}`);
       out.push(now.length ? `Nothing new to start: waiting for ${now.join(', ')}.` : 'Nothing can start now.');
       // A gate left running with nobody running it (its command was moved to the background, or the session was cut off).
@@ -621,24 +629,54 @@ function next(dir, n, sid, opts = {}) {
     return `${out.join('\n')}\n`;
   }));
 }
-// The changed graph file becomes the run's graph. A step keeps its state only if it is exactly as it was; any other
-// is run again, so a gate only ever passes on the commands the graph file has now. -> the line that says so.
+// The changed graph file becomes the run's graph. A step keeps its state only if it is exactly as it was and nothing
+// it depends on runs again; so a gate only ever passes on the commands the graph file has now, and nothing built on an
+// older step counts. What was run before stays in the record, and the adoption is written into it. -> what to say.
 function adopt(s, L, pre) {
-  const old = new Map(s.graph.steps.map(x => [x.id, JSON.stringify(x)]));
+  const old = new Map(s.graph.steps.map(x => [x.id, x]));
   const graph = snapshot(L.g);
+  const work = graph.steps.filter(x => x.kind !== 'parallel'); // a parallel step's state follows its steps (settle)
+  const again = new Set(work.filter(x => JSON.stringify(old.get(x.id)) !== JSON.stringify(x)).map(x => x.id));
+  const deps = G.deps(graph);
+  for (let more = true; more;) {
+    more = false;
+    for (const x of work) if (!again.has(x.id) && (deps.get(x.id) || []).some(d => again.has(d))) { again.add(x.id); more = true; }
+  }
   const steps = {};
-  const redo = [];
+  const reset = [];
   for (const x of graph.steps) {
-    const same = x.kind !== 'parallel' && old.get(x.id) === JSON.stringify(x);
-    if (same) { steps[x.id] = s.steps[x.id]; continue; }
-    if (x.kind !== 'parallel' && s.steps[x.id] && s.steps[x.id].state !== 'waiting') redo.push(x.id);
-    steps[x.id] = { state: 'waiting', retries: 0 };
+    const was = s.steps[x.id];
+    if (x.kind !== 'parallel' && !again.has(x.id)) { steps[x.id] = was; continue; }
+    const st = { state: 'waiting', retries: 0 };
+    if (was && x.kind !== 'parallel') {
+      for (const k of ['runs', 'flaky', 'flakyUnnamed', 'reason']) if (was[k] !== undefined) st[k] = was[k];
+      if (was.state !== 'waiting') reset.push(x.id);
+    }
+    steps[x.id] = st;
     delete pre[x.id]; // its "before:" lines were checked as they were
   }
+  const now = new Map(graph.steps.map(x => [x.id, x]));
+  const commands = x => (x && x.kind === 'gate' ? x.run.concat(x.retry ? [x.retry] : []) : []);
+  const entry = {
+    at: Date.now(), reset,
+    added: graph.steps.filter(x => !old.has(x.id)).map(x => x.id),
+    removed: s.graph.steps.filter(x => !now.has(x.id)).map(x => Object.assign({ kind: x.kind, commands: commands(x) }, s.steps[x.id], { id: x.id })),
+    gates: s.graph.steps.filter(x => x.kind === 'gate' && now.has(x.id) && JSON.stringify(commands(x)) !== JSON.stringify(commands(now.get(x.id))))
+      .map(x => ({ id: x.id, was: commands(x), now: commands(now.get(x.id)) })),
+  };
+  s.adopted = (s.adopted || []).concat([entry]);
   Object.assign(s, { graph, steps, hash: L.hash, runHash: L.runHash });
   delete s.ahead;
-  return `The graph file's commands, gates or human steps changed since the run started. Approvals are off, so the new set was accepted without TRUST GRAPH.` +
-    `${L.runs.length ? ` Commands now: ${L.runs.join('; ')}.` : ''}${redo.length ? ` Run again because they changed: ${redo.join(', ')}.` : ''}`;
+  return `${adoptionText(entry)}. Approvals are off, so the new graph was accepted without TRUST GRAPH. Tell the user.`;
+}
+function adoptionText(a) {
+  const cmds = list => list.map(c => clean(c, 120)).join(', ') || 'no command';
+  const gone = x => `${x.id} (${x.state === 'failed' ? 'had failed' : `was ${x.state}`})`;
+  const parts = a.gates.map(x => `${x.id} (was: ${cmds(x.was)}; now: ${cmds(x.now)})`);
+  if (a.added.length) parts.push(`added: ${a.added.join(', ')}`);
+  if (a.removed.length) parts.push(`removed: ${a.removed.map(gone).join(', ')}`);
+  if (a.reset.length) parts.push(`run again: ${a.reset.join(', ')}`);
+  return `Changed while running, taken over without anyone's approval at ${stamp(a.at)}: ${parts.join('; ') || 'steps changed'}`;
 }
 const takeover = (dir, n, sid) => next(dir, n, sid, { takeover: true });
 
@@ -727,7 +765,7 @@ function rerun(dir, n, id, sid) {
     seen(s, sid);
     const st = s.steps[id];
     if (!['interrupted', 'failed'].includes(st.state)) return `${id} is ${st.state}; only an interrupted or failed step can run again.\n`;
-    st.state = 'waiting'; delete st.reason;
+    st.state = 'waiting'; delete st.reason; delete st.refused;
     return `${id} will run again (the retry is not used up). Continue: node "${FORGE_JS}" graph next ${n}\n`;
   });
 }
@@ -796,12 +834,14 @@ function status(dir, n) {
     `${runCounts(r) ? `; ${runCounts(r)}` : ''}${r.names && r.names.length ? `; failed: ${namesText(r.names)}` : ''}`;
   const lines = [];
   for (const [k, v] of Object.entries(s.steps)) {
-    lines.push(`- ${k}: ${stateWord(kinds.get(k), v)}${aheadOf(k, v)}${v.reason ? ` (${v.reason})` : ''}${live(k, v)}${v.tokens ? `, ${v.tokens} tokens` : ''}${v.minutes ? `, ${v.minutes} min` : ''}`);
+    const earlier = v.state !== 'failed' && (s.adopted || []).some(a => a.reset.includes(k)) ? 'earlier: ' : ''; // from before it was reset
+    lines.push(`- ${k}: ${stateWord(kinds.get(k), v)}${aheadOf(k, v)}${v.reason ? ` (${earlier}${v.reason})` : ''}${live(k, v)}${v.tokens ? `, ${v.tokens} tokens` : ''}${v.minutes ? `, ${v.minutes} min` : ''}`);
     for (const r of (v.runs || []).slice(-5)) lines.push(runLine(r));
     if (flakyText(v)) lines.push(`    flaky (failed, then passed with no change to the code; not fixed): ${flakyText(v)}`);
     const lastLog = (v.runs || []).map(r => r.log).filter(Boolean).pop();
     if (lastLog) lines.push(`    output of the last run: ${lastLog}`);
   }
+  for (const a of s.adopted || []) lines.push(`${adoptionText(a)}.`);
   const c = costLine(s.graph, s);
   return `${sum.text}\n${lines.concat(pend).join('\n')}\n${c ? `${c}\n` : ''}`;
 }
@@ -984,6 +1024,18 @@ function gate(dir, n, id, sid, opts = {}) {
       const cmd = st.pending.find(c => !(st.passed || []).includes(c));
       if (cmd === undefined) return `${lbl(id, 'gate')} passed. Now run: node "${FORGE_JS}" graph next ${n}\n`;
       const why = opts.blocked ? opts.blocked(cmd) : null;
+      if (why && !approvals(dir, sid)) {
+        // Approvals off: the Bash tool refuses the same command, so the gate fails here instead of waiting for it.
+        const reason = `"${clean(cmd, 120)}" was not run (${clean(why, 200)})`;
+        const marked = update(dir, n, x => {
+          const t = x && x.steps[id];
+          if (!x || !same(x, t)) return false;
+          Object.assign(t, { state: 'failed', reason, refused: true }); delete t.runner; delete t.phase;
+          return true;
+        });
+        if (!marked) return `${id} is no longer running in this session and run; nothing more was run.\n`;
+        return `${lbl(id, 'gate')} failed: ${reason}. Do not run it with the Bash tool either. Tell the user, and carry on with what does not depend on ${id}: node "${FORGE_JS}" graph next ${n}\n`;
+      }
       if (why) return `Not run: "${clean(cmd, 120)}" (${clean(why, 200)}). The gate runner never runs what the block list would hold: run that command with the Bash tool instead.\n`;
       const runNo = nextRunNo(st);
       const log = logFile(dir, n, id, runNo);
@@ -1105,7 +1157,7 @@ function onPrompt(dir, prompt, sid) {
   // message it sits: such a message is never a control message (the same test CONFIRM uses).
   if (require('./confirm').WRAPPED.test(String(prompt || ''))) return null;
   const p = String(prompt || '').trim();
-  const ask = approvals(dir);
+  const ask = approvals(dir, sid);
   // The person's decision on a human step, given before the run reaches it, and its withdrawal. Always answered.
   const ap = p.match(/^approve[ \t]+ahead[ \t]+([a-z][a-z0-9-]{0,39})[ \t]+([a-z][a-z0-9-]{0,39})$/i);
   if (ap) return !ask ? NOT_NEEDED('APPROVE AHEAD') : approveAhead(dir, ap[1].toLowerCase(), ap[2].toLowerCase());
