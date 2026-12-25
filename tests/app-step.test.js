@@ -207,7 +207,8 @@ test("the project's own Playwright is found and run", async () => {
   const p = project();
   fs.mkdirSync(path.join(p.dir, 'node_modules', '.bin'), { recursive: true });
   fs.mkdirSync(path.join(p.dir, 'node_modules', 'playwright'), { recursive: true });
-  fs.writeFileSync(path.join(p.dir, 'node_modules', '.bin', 'playwright'), '#!/bin/sh\n');
+  // Outside Windows the file in .bin is what runs, so there it is the fake itself.
+  fs.writeFileSync(path.join(p.dir, 'node_modules', '.bin', 'playwright'), process.platform === 'win32' ? '#!/bin/sh\n' : `#!/usr/bin/env node\n${FAKE}`, { mode: 0o755 });
   fs.writeFileSync(path.join(p.dir, 'node_modules', 'playwright', 'cli.js'), FAKE);
   const r = await A.shots({ dir: p.dir, url: 'http://127.0.0.1:1', paths: ['/'], outDir: p.outDir });
   assert.equal(r.note, '');
@@ -264,4 +265,23 @@ test('ownsRecent keeps the answer in a file for a minute, and sees a process tha
   assert.equal(A.ownsRecent({ pid: 2147483646, at: Date.now() }, file), false, 'a process that is gone');
   assert.equal(A.ownsRecent({ pid: process.pid }, file), false, 'a record with no time');
   assert.equal(asked.mock.callCount(), 2);
+});
+
+// First run on Linux (pull request 22): two faults Windows does not show.
+test('stop ends a process that is not the first of a group', async () => {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  await new Promise(r => child.once('spawn', r));
+  assert.equal(A.stop(child.pid), true);
+  for (let i = 0; i < 50 && A.alive(child.pid); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(A.alive(child.pid), false);
+});
+
+test('a process that ended but was not yet noticed by its parent does not count as alive', { skip: process.platform === 'win32' && 'Windows keeps no such process' }, async () => {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  await new Promise(r => child.once('spawn', r));
+  process.kill(child.pid, 'SIGKILL');
+  // No await from here: this process cannot take note of its child's end, as when it waits inside spawnSync.
+  let dead = false;
+  for (let i = 0; i < 50 && !dead; i++) { dead = !A.alive(child.pid); if (!dead) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']); }
+  assert.equal(dead, true);
 });

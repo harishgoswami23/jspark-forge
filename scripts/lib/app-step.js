@@ -15,7 +15,22 @@ const isPid = pid => Number.isInteger(pid) && pid > 0; // never 0 or below: that
 
 function alive(pid) {
   if (!isPid(pid)) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; }
+  return !ended(pid);
+}
+
+// A process that has ended but whose parent has not yet taken note still answers a signal (Linux, macOS): it holds
+// no port and runs nothing, so it does not count as alive.
+function ended(pid) {
+  if (process.platform === 'win32') return false;
+  if (process.platform === 'linux') {
+    try { // the state is the first field after the name, which is in brackets and may hold anything
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+    } catch { return false; }
+  }
+  const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 });
+  return r.status === 0 && /^Z/.test(String(r.stdout || '').trim());
 }
 
 // When the process started (ms), or null when that cannot be read. It starts a program (PowerShell on Windows, ps
@@ -70,7 +85,8 @@ function stop(pid) {
     return spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 30000 }).status === 0 ||
       (was && !alive(pid));
   }
-  try { process.kill(-pid, 'SIGTERM'); return true; } catch { return false; }
+  try { process.kill(-pid, 'SIGTERM'); return true; } catch { /* not the first of a group: only itself */ }
+  try { process.kill(pid, 'SIGTERM'); return true; } catch { return false; }
 }
 
 // The status the address answers with, or null when nothing answers.
