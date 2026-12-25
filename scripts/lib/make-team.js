@@ -1,0 +1,140 @@
+'use strict';
+// The expert team in a make run (design and plan 2026-12-25): the check command on a findings file, and what the end
+// of a run says of the team and its findings. The rules are in team.js and findings.js; this reads the run's files.
+const fs = require('node:fs');
+const path = require('node:path');
+const paths = require('./paths');
+const team = require('./team');
+const findings = require('./findings');
+
+const STAGE_NAMES = Object.keys(team.STAGES);
+
+const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const findingsIn = list => (list && Array.isArray(list.findings) ? list.findings.filter(isObj) : []);
+const oneLine = v => String(v ?? '').replace(/\s+/g, ' ').trim();
+const bySeverity = (list, sep = ', ') => findings.SEVERITIES.map(s => `${list.filter(f => f.severity === s).length} ${s}`).join(sep);
+
+function teamOf(dir, name, mode) {
+  let tracks = null;
+  try {
+    tracks = JSON.parse(fs.readFileSync(path.join(paths.forgeDir(dir), 'make', name, 'tracks.json'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch { /* before planning, or not JSON: only the plan stage is known */ }
+  return team.resolve(tracks, mode);
+}
+
+// Every finding of the merged lists there are, each with the stage of its list.
+const mergedOf = lists => Object.entries(lists).flatMap(([stage, list]) => findingsIn(list).map(f => ({ ...f, stage })));
+
+// The problems of one findings file, and the line to say when there are none.
+function judge(dir, name, stage, expert, text, onRun) {
+  const { experts, lists } = findings.read(dir, name);
+  const valid = () => JSON.parse(text.replace(/^\uFEFF/, ''));
+  if (stage === 'verify') {
+    const problems = findings.checkOpen(text, { merged: mergedOf(lists) });
+    return { problems, ok: () => {
+      const all = valid().findings;
+      const n = state => all.filter(f => f.state === state).length;
+      return `The list of what is still open is valid: ${all.length} findings: ${n('fixed')} fixed, ${n('open')} open, `
+        + `${n('not verified')} not verified.`;
+    } };
+  }
+  if (expert === 'lead') {
+    const files = Object.fromEntries(onRun.map(e => [e, experts[team.stepId(stage, e)]]));
+    const problems = findings.checkLead(text, { stage, experts: files, codeIds: findingsIn(lists.code).map(f => f.id) });
+    return { problems, ok: () => {
+      const o = valid();
+      return `The merged list of the ${team.WORD[stage]} stage is valid: ${o.findings.length} findings from `
+        + `${onRun.length} experts, ${o.contradictions.length} contradictions settled.`;
+    } };
+  }
+  const problems = findings.checkExpert(text, { stage, expert, exists: p => fs.existsSync(path.resolve(dir, p)) });
+  return { problems, ok: () => {
+    const o = valid();
+    return `The findings of ${expert} (${team.WORD[stage]}) are valid: ${o.findings.length} findings `
+      + `(${bySeverity(o.findings)}), ${o.checked.length} lines under "checked".`;
+  } };
+}
+
+function checkFindings(dir, name, stage, expert, { mode } = {}) {
+  const say = (code, line) => ({ text: `${line}\n`, code });
+  const verify = stage === 'verify';
+  const known = verify ? expert === 'lead'
+    : Object.hasOwn(team.STAGES, stage) && (expert === 'lead' || team.STAGES[stage].includes(expert));
+  if (!known) return say(1, `There is no "${expert}" at the "${stage}" stage. Stages: ${STAGE_NAMES.join(', ')}, verify.`);
+
+  const onRun = verify ? [] : teamOf(dir, name, mode).stages[stage];
+  if (!verify && !(expert === 'lead' ? onRun.length : onRun.includes(expert))) {
+    return say(1, `${expert} is not on this run at the ${team.WORD[stage]} stage, so there is nothing to check.`);
+  }
+
+  const base = verify ? 'open' : expert === 'lead' ? stage : team.stepId(stage, expert);
+  const text = readText(findings.file(dir, name, base));
+  const r = text === null ? { problems: ['the file is missing: save the expert\'s JSON block there, word for word.'] }
+    : judge(dir, name, stage, expert, text, onRun);
+  if (!r.problems.length) return say(0, r.ok());
+  return say(1, [`Refused: ${team.findingsPath(name, base)}`, ...r.problems.map(p => `- ${p}`),
+    `Send these lines to the same expert (jspark-forge:${expert}), save its corrected JSON to that file, then run graph next.`,
+  ].join('\n'));
+}
+
+const block = (title, lines, none) => (lines.length ? `${title}:\n${lines.map(x => `- ${x}`).join('\n')}` : `${title}: ${none}`);
+
+function closing(dir, name, rec, { md }) {
+  const { experts, lists, open } = findings.read(dir, name);
+  const merged = mergedOf(lists);
+  const text = readText(findings.file(dir, name, 'open'));
+  const readable = text !== null && !findings.checkOpen(text, { merged }).length;
+  const all = readable ? findingsIn(open) : [];
+  const state = !readable || all.some(f => f.severity === 'high' && f.state === 'open') ? 'done with open findings' : 'done';
+
+  // One finding in one line, without its proof. wrap: md for the summary.
+  const line = (f, wrap) => {
+    const m = merged.find(x => x.id === f.id) || {};
+    const kind = f.state === 'not verified' ? `${f.severity}, not verified` : f.severity;
+    return `[${kind}] ${wrap(oneLine(f.id))} ${wrap(oneLine(f.title || m.title))} (${wrap(oneLine(f.where || m.where))})`;
+  };
+  const unread = `The list of open findings could not be read (${team.findingsPath(name, 'open')}).`;
+  const left = all.filter(f => f.state !== 'fixed');
+
+  const who = rec.team || teamOf(dir, name, 'full');
+  const worked = new Map();
+  for (const stage of STAGE_NAMES) {
+    for (const e of who.stages[stage] || []) worked.set(e, [...(worked.get(e) || []), team.WORD[stage]]);
+  }
+  const didNot = [...(who.off || []).map(o => `${o.expert} (${team.WORD[o.stage]}): ${md(oneLine(o.why))}`),
+    ...(who.notes || []).map(n => md(oneLine(n)))];
+
+  const filed = STAGE_NAMES.flatMap(stage => team.STAGES[stage]
+    .map(e => ({ e, file: experts[team.stepId(stage, e)] }))
+    .filter(x => x.file)
+    .map(x => `${x.e}: ${bySeverity(findingsIn(x.file))}`));
+
+  const count = findings.tally(dir, name);
+  const sum = key => findings.SEVERITIES.reduce((a, s) => a + count[s][key], 0);
+  const contradictions = Object.values(lists).flatMap(l => (l && Array.isArray(l.contradictions) ? l.contradictions.filter(isObj) : []))
+    .map(c => `${[c.between].flat().map(id => md(oneLine(id))).join(' and ')}: ${md(oneLine(c.settled))}`);
+
+  const sections = [
+    `${block(`Team (${who.mode || 'full'})`, [...worked].map(([e, stages]) => `${e}: ${stages.join(', ')}`), 'nobody')}\n`
+      + block('Did not work', didNot, 'nobody was left out'),
+    block('Findings by expert', filed, 'none filed'),
+    count && count.total
+      ? `Findings: ${count.total} in all: ${sum('fixed')} fixed, ${sum('open')} open, ${sum('notVerified')} not verified`
+      : 'Findings: none',
+    block('Open findings', readable ? all.filter(f => f.state === 'open').map(f => line(f, md)) : [unread], 'none'),
+  ];
+  const unproven = all.filter(f => f.state === 'not verified').map(f => line(f, md));
+  if (unproven.length) sections.push(block('Not verified', unproven));
+  if (contradictions.length) sections.push(block('Contradictions the lead settled', contradictions));
+
+  return {
+    state,
+    verdict: readable ? oneLine(open.verdict) : '',
+    openFindings: readable ? left.map(f => line(f, v => v)) : [unread],
+    findings: count,
+    sections,
+  };
+}
+
+module.exports = { teamOf, checkFindings, closing };
