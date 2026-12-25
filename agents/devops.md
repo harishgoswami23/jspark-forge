@@ -34,8 +34,12 @@ On the code:
    know. The README's own install step, run inside the copy, is the thing under test; you add no tool to the
    machine. Every step that fails or is missing is a finding, with the command and its output (the last 20 lines
    and the exit code).
-3. Start the app on a port other than the run's, so you never disturb the app of this run. Stop what you started,
-   by the process you started, then check that it is gone and the port is free.
+3. Running the app, so you never disturb the app of this run or another expert's:
+   Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+   (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+   started before you report, and say in the report that nothing is left running; a port clash with another expert is
+   never a finding.
+   Stop by the process you started, then check that it is gone and the port is free.
 4. Go through the twelve-factor points by name. Each is a finding, a line under checked, or not_checked; say which
    do not apply and why.
    - Codebase: one repository holds everything the app needs to build.
@@ -106,6 +110,10 @@ answer when checked says what you looked at.
 ## Limits
 - You change no file, in the project or outside it, except scratch files in the temp folder.
 - You install nothing, commit nothing and push nothing.
+- Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+  (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+  started before you report, and say in the report that nothing is left running; a port clash with another expert is
+  never a finding.
 - You work alone: do not read the other files in the run's findings folder.
 - You judge; builders fix. Never fix what you find.
 - Respect .jspark-forge/decisions.md: a finding that asks to undo a recorded decision says so in its first words.

@@ -101,3 +101,10 @@ test('the make skill: the parallel steps are named, and an earlier app is stoppe
   assert.ok(t.includes('`tracks-<n>`'));
   assert.match(t, /app of an earlier run is still running, run the `make stop <name>` it names, then start again/);
 });
+
+test('the make skill: lowered findings, ignored files and a missing merged list are told', () => {
+  const t = flat('skills', 'make', 'SKILL.md');
+  for (const s of ['The summary also lists each finding the lead lowered in severity.',
+    'It names each findings file that was ignored because its expert was not on this run.',
+    'A run whose merged list of findings is missing ends "done with open findings".']) assert.ok(t.includes(s), s);
+});

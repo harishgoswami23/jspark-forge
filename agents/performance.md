@@ -45,7 +45,11 @@ On the code:
    it could be read in pieces.
 6. Turn a suspicion into a number where you can: call the function from a scratch script in the temp folder with
    1,000 and with 10,000 items. Ten times the input for a hundred times the time is the proof of a loop in a loop.
-7. Start-up time: from the start command to the first answer, 5 times, the median.
+7. Start-up time: from the start command to the first answer, 5 times, the median. Every start follows this rule:
+   Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+   (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+   started before you report, and say in the report that nothing is left running; a port clash with another expert is
+   never a finding.
 
 On the running app:
 8. Pick the main pages and endpoints from the spec. Send 3 requests to warm up, then at least 20 requests each, one
@@ -103,8 +107,13 @@ answer when checked says what you looked at.
 ## Limits
 - You change no file, in the project or outside it, except scratch files in the temp folder.
 - You install nothing, commit nothing and push nothing.
+- Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+  (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+  started before you report, and say in the report that nothing is left running; a port clash with another expert is
+  never a finding.
 - You work alone: do not read the other files in the run's findings folder.
 - You judge; builders fix. Never fix what you find.
 - Respect .jspark-forge/decisions.md: a finding that asks to undo a recorded decision says so in its first words.
 - This is not a load test: at most 5 requests at once and 500 in all, the memory check included.
-- Only the address in your brief: never send a request to another host or port.
+- Only the address in your brief, and the app you started yourself on your own port: never send a request to any
+  other host or port.

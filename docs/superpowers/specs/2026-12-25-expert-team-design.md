@@ -48,7 +48,7 @@ New helpers (agent files in `agents/`, all read-only, strongest model):
 | `qa` | Behaviour from a user's side: flows, edge cases, error states | Writes test cases from the spec, runs them against the app (Playwright when there), reports each as pass or fail with steps | | | yes |
 | `devops` | Build, start, configuration, logs, health, what breaks on another machine | Follows the README on a clean copy; twelve-factor points that apply | | yes | |
 | `performance` | Slow paths, memory, bundle and load size | Measures (timings, sizes) before it claims; names the measured number | | yes | yes |
-| `ux` | Screens, wording, accessibility | WCAG 2.1 AA on the screenshots and the page; loads the frontend-design and brand skills | | | yes |
+| `ux` | Screens, wording, accessibility | 17 criteria of WCAG 2.1 AA on the screenshots and the page; loads the frontend-design and brand skills | | | yes |
 | `writer` | README, setup steps, user-facing docs | Follows the docs as a new person; each missing or wrong step is a finding | | yes | |
 | `lead` | Merging findings into one ranked list; settling contradictions; the final check | Never adds findings of its own without proof; keeps every expert's finding traceable | merges | merges | merges |
 
@@ -60,7 +60,8 @@ Ten new helpers; with the four existing ones the team is fourteen roles.
   line). Default when absent: all on.
 - JSPARK Forge switches some off by fact, and says so: `database` when the planner says there is no stored data;
   `ux`, `qa`'s browser cases and `performance`'s page checks when there is no `app.url`.
-- `security`, `product` and `lead` can never be switched off (`checkTracks` refuses).
+- `security`, `product` and `lead` cannot be switched off by the planner (`checkTracks` refuses). For `product`:
+  never off for the planner; lean leaves product out and the summary says so.
 - Every expert that did not work is listed in the summary with the reason. No silent skips.
 
 ## The flow
@@ -111,8 +112,9 @@ they were settled, and the order to fix them in. `verify` writes `findings/open.
 ## What is enforced and what is asked
 
 Enforced by JSPARK Forge: the shape and evidence rule of each findings file; that every expert switched on has a
-file before the lead runs; that `security`, `product` and `lead` ran; that open High findings set "done with open
-findings"; that experts work through helpers of their own kind (the existing helper evidence check).
+file before the lead runs; that `security` and `lead` ran, and `product` in a full team (never off for the planner;
+lean leaves product out and the summary says so); that open High findings set "done with open findings"; that experts
+work through helpers of their own kind (the existing helper evidence check).
 
 Asked for, not enforced: that the method in a charter was followed in depth; that the security probe stays on the
 run's own local address (it is told so, and told never to touch another host); that a "proof" is true.
@@ -153,10 +155,11 @@ several times the tokens and time of a run today. `make start --team lean` (my c
   per helper is in each `agents/<name>.md` front matter.
 - The build graph is written from `tracks.json` only (`scripts/lib/make-plan.js` `buildGraph`): same input, same graph.
 - A builder's commit may not change briefs, graphs or the tracks file (`scripts/lib/worktree.js` `accept`); experts
-  do not commit at all, so findings files are written in the main copy and committed by `make finish`.
+  do not commit at all, so findings files are written in the main copy. They are not committed, because they can hold
+  working attack input against the user's own app.
 - An expert has no edit tools, so it cannot write its findings file itself: it ends its report with the JSON, and
-  Claude (the runner) saves it with `make findings <name> <stage> <expert>` reading the helper's report. [To settle in
-  the plan: whether experts get the Write tool limited by brief to their one file instead.]
+  Claude (the runner) saves it with the Write tool, then `make check-findings <name> <stage> <expert>` checks the
+  file. Settled in the plan: experts get no Write tool.
 
 ## Risks
 

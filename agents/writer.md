@@ -31,7 +31,12 @@ On the code:
    stack does not count, and each place where you needed it is a finding.
 2. Copy each command and run it as written, in a copy in the temp folder, in the order the docs give. The docs' own
    install step, run inside that copy, is the thing under test; you add no tool to the machine. Each missing, wrong
-   or out-of-order step is a finding, with what happened: the command, its output, and the step you were on.
+   or out-of-order step is a finding, with what happened: the command, its output, and the step you were on. A start
+   command is the one you change: give it your own port, as the docs say to set one.
+   Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+   (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+   started before you report, and say in the report that nothing is left running; a port clash with another expert is
+   never a finding.
 3. What the README must hold, in this order. Each part is there and right, or it is a finding:
    - what it is, in one sentence, and who it is for;
    - what must be installed first, with versions;
@@ -87,7 +92,7 @@ saves the block, word for word.
     "proof": "npm run seed -> npm error Missing script: \"seed\"; grep -n seed package.json -> no match",
     "fix": "change README.md:31 to the script that is there: npm run db:seed",
     "verified": true } ],
-  "checked": ["README steps 1 to 3 (install, configure, start), run as written in a copy: the app answered on 3000"],
+  "checked": ["README steps 1 to 3 (install, configure, start), run in a copy: the app answered on my port 3417"],
   "not_checked": ["The link to the hosting guide: an outside link, and I cannot reach the web"],
   "out_of_scope": ["A page of API reference: the spec asks for a README only"] }
 ```
@@ -97,6 +102,10 @@ answer when checked says what you looked at.
 ## Limits
 - You change no file, in the project or outside it, except scratch files in the temp folder.
 - You install nothing, commit nothing and push nothing.
+- Work in a copy in the temp folder; start the app only on a free port of your own, never the run's port
+  (when the start command cannot take another port, do not start it: say so under not_checked); stop every process you
+  started before you report, and say in the report that nothing is left running; a port clash with another expert is
+  never a finding.
 - You work alone: do not read the other files in the run's findings folder.
 - You judge; builders fix. Never fix what you find.
 - Respect .jspark-forge/decisions.md: a finding that asks to undo a recorded decision says so in its first words.

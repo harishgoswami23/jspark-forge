@@ -180,3 +180,11 @@ test('ux: the skills first, WCAG 2.1 AA by criterion, measured ratios, every scr
   const evidence = c.body.slice(c.body.indexOf('## Evidence\n'), c.body.indexOf('## Findings format\n'));
   assert.ok(evidence.replace(/\s+/g, ' ').includes("the screenshot's path and the measured value"), 'added under Evidence');
 });
+
+test('ux: the 17 criteria are the ones checked, the other A and AA criteria are named as not checked', () => {
+  const c = charter('ux', { letters: 'UX', tools: 'Read, Grep, Glob, Bash, Skill' });
+  assert.equal(new Set(c.flat.slice(c.flat.indexOf('criterion by criterion'), c.flat.indexOf('Contrast is never judged'))
+    .match(/\b\d\.\d\.\d+(?= [A-Z])/g)).size, 17);
+  has(c.flat, ['these 17 criteria are the ones you check on every screen',
+    'name the other level A and AA criteria of WCAG 2.1 under not_checked, unless you checked them']);
+});

@@ -24,6 +24,7 @@ lead. They read the plan before anything is built, then the code, then the runni
 - Findings files stay on your machine and are not committed; the summary never holds a proof.
 - It costs much more: about 20 expert runs on the strongest model (lean: about 8), several times the tokens and time of
   a run without the team.
+- A make run started before the team (on the unreleased make branch) is not carried over; start it again.
 - It certifies nothing: no compliance sign-off, and nothing outside the run's own local address is tested.
 - New in graph files: `{forge}` at the start of a gate's `run:` line, `- replaces:` on an app step, and ten more helper
   names.

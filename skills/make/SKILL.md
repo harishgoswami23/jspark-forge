@@ -109,6 +109,9 @@ The scope, and an end. The briefs say both rules; hold to them when you report.
    - who worked and who did not, and why;
    - the findings by severity, and the verdict of the last check;
    - each open finding (a run with a high finding open is never called clean), and those not verified;
+   - the findings the lead lowered and the files ignored. The summary also lists each finding the lead lowered in
+     severity. It names each findings file that was ignored because its expert was not on this run. A run whose merged
+     list of findings is missing ends "done with open findings".
    - the suggestions outside the scope, said to be suggestions that nothing was done about;
    - what the summary lists under "Changes and retries": a graph changed during the run, flaky checks, fix rounds;
    - the time and tokens;

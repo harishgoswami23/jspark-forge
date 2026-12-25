@@ -127,8 +127,8 @@ test('database: is anything stored, then schema, queries, migrations and writes,
 test('devops: the README on a clean copy, the twelve factors by name, another machine, running it', () => {
   const c = charter('devops', { letters: 'OPS' });
   has(c.flat, ['a clean copy', 'git clone', 'follow the README word for word',
-    'every step that fails or is missing is a finding, with the command and its output', "a port other than the run's",
-    'stop what you started',
+    'every step that fails or is missing is a finding, with the command and its output', "never the run's port",
+    'stop every process you started',
     'codebase', 'dependencies', 'the lock file is committed', 'config', 'in the environment', '.env.example',
     'backing services', 'build, release, run', 'processes', 'port binding', 'disposability', 'SIGTERM',
     'dev/prod parity', 'logs', 'to standard output', 'no secrets in logs', 'admin processes',
@@ -184,4 +184,20 @@ test('writer: the docs followed as a new person, every claim looked up in the co
   // Both ways: what the docs say against the code, and what the code reads against the docs.
   has(c.flat, ['each feature in the spec and where it is documented', 'every setting the code reads',
     'the doc file and line']);
+});
+
+// The three experts that run the project side by side at the code stage: one rule for ports and processes.
+const PORTS = 'Work in a copy in the temp folder; start the app only on a free port of your own, never the run\'s port '
+  + '(when the start command cannot take another port, do not start it: say so under not_checked); stop every process '
+  + 'you started before you report, and say in the report that nothing is left running; a port clash with another '
+  + 'expert is never a finding.';
+test('devops, writer and performance: the same rule for copies, ports and processes, in Method and in Limits', () => {
+  for (const [name, letters] of [['devops', 'OPS'], ['writer', 'DOC'], ['performance', 'PERF']]) {
+    const c = charter(name, { letters });
+    const cut = (from, to) => c.body.slice(c.body.indexOf(`\n## ${from}\n`), to ? c.body.indexOf(`\n## ${to}\n`) : undefined)
+      .replace(/\s+/g, ' ');
+    assert.ok(cut('Method', 'Never wave through').includes(PORTS), `${name}: Method`);
+    assert.ok(cut('Limits').includes(PORTS), `${name}: Limits`);
+    assert.doesNotMatch(c.flat, /answered on 3000/, name);
+  }
 });

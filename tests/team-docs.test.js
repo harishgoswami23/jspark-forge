@@ -89,3 +89,23 @@ test('the two rules the owner added are in the docs and in the design, in his wo
   assert.ok(!d.includes('about 30 steps') && d.includes('40 working steps and 22 on standby'));
   assert.ok(!d.includes('the same experts check their own findings again') && d.includes('the lead checks again, once'));
 });
+
+test('the docs say what the review of the team found: WCAG, the planner and lean, findings files, file:line', () => {
+  const design = flat(read('docs', 'superpowers', 'specs', '2026-12-25-expert-team-design.md'));
+  assert.match(helpers(), /^\| `jspark-forge:ux` \|.*17 criteria of WCAG 2\.1 AA/m);
+  assert.ok(design.includes('17 criteria of WCAG 2.1 AA'));
+  assert.ok(!design.includes('committed by `make finish`'));
+  assert.ok(design.includes('They are not committed, because they can hold working attack input'));
+  assert.ok(!design.includes('`lead` can never be switched off'));
+  assert.ok(!design.includes('that `security`, `product` and `lead` ran'));
+  assert.equal(design.split('never off for the planner; lean leaves product out and the summary says so').length - 1, 2);
+  assert.ok(flat(make()).includes('a file named with a line number must be a file of the project, named from the project folder'));
+  assert.ok(flat(notes()).includes('A make run started before the team (on the unreleased make branch) is not carried over'));
+});
+
+test('the README says what else the summary holds: lowered findings, ignored files, a missing merged list', () => {
+  const s = flat(make());
+  for (const w of ['The summary also lists each finding the lead lowered in severity.',
+    'It names each findings file that was ignored because its expert was not on this run.',
+    'A run whose merged list of findings is missing ends "done with open findings".']) assert.ok(s.includes(w), w);
+});

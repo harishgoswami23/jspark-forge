@@ -202,3 +202,15 @@ test('architect: qualities as scenarios, what is hard to change later, planned a
   assert.match(c.example.stage, /^(plan|code)$/);
   assert.doesNotMatch(c.f.tools, /Web/);
 });
+
+test('security: the hard rule is about the probes, the audit tool is the one other network use, PBKDF2 counts', () => {
+  const c = charter('security', { letters: 'SEC' });
+  const one = 'the audit tool\'s own call to its registry is the one network use besides the run\'s address';
+  for (const [from, to] of [['Method', 'Never wave through'], ['Limits']]) {
+    has(section(c.body, from, to), [one, 'you send nothing there yourself']);
+  }
+  has(section(c.body, 'Limits'), ['on the running app, requests go to only the address in your brief']);
+  const hashes = 'argon2, scrypt or bcrypt, or PBKDF2 with a stated, high iteration count';
+  has(section(c.body, 'Method', 'Never wave through'), [hashes]);
+  has(section(c.body, 'Never wave through', 'Evidence'), [hashes]);
+});

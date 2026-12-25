@@ -361,7 +361,7 @@ Ten are the expert team of a make run (see "Make" below). All run on the stronge
 | `jspark-forge:qa` | behaviour from a user's side, and bugs | two passes: test cases from the spec, then a bug hunt with a fixed list |
 | `jspark-forge:devops` | build, start, configuration, logs, other machines | follows the README on a clean copy; the twelve-factor points |
 | `jspark-forge:performance` | slow paths, memory, sizes | measures before it claims and names the number |
-| `jspark-forge:ux` | screens, wording, accessibility | WCAG 2.1 AA on the page and screenshots; the design and brand skills |
+| `jspark-forge:ux` | screens, wording, accessibility | 17 criteria of WCAG 2.1 AA on the page and screenshots; the design and brand skills |
 | `jspark-forge:writer` | README, setup steps, user-facing docs | follows the docs as a new person |
 | `jspark-forge:lead` | one ranked list, contradictions, the last check | adds nothing without proof and keeps every finding traceable |
 
@@ -502,6 +502,9 @@ make finish    summary: the app's link, screenshots, assumptions, who worked, fi
   the branch you started on.
 - **The end.** A run ends "done" or "done with open findings". Findings still open or not verified are listed in the
   summary and on the board.
+- **What else the summary says.** The summary also lists each finding the lead lowered in severity. It names each
+  findings file that was ignored because its expert was not on this run. A run whose merged list of findings is
+  missing ends "done with open findings".
 
 **The team.** Every expert step is followed by a check step, and a lead step merges each stage into one list that the
 builder fixes. The default is the whole team; `/jspark-forge:make --team lean <idea>` keeps the reviewer and security
@@ -609,7 +612,7 @@ your browser and prints its path.
 - A check passes on its command's real exit code, the app step only when the url answers, and a helper step needs
   evidence that a helper of the right kind ran.
 - The shape of every findings file, and the proof behind a high finding: a high one needs `"verified": true` and a
-  proof, and a `file:line` it names must be in the project.
+  proof, and a file named with a line number must be a file of the project, named from the project folder.
 - Every expert on the run filed before the lead merged, and every expert finding is in the merged list or named as out
   of scope (a proven high one cannot be moved out).
 - A redo of a refused file is done by a new helper of the same kind.
