@@ -271,8 +271,14 @@ rest of that session (5.2b). Each has ≥ 5 positive / ≥ 5 negative tests, lik
 
 **Added later [updated 2026-11-20: v0.5]:** `db-write` (v0.2.1, 5.2c): a write to a production database, typed
 `CONFIRM db-write`; `forge-state` (v0.4, 5.10): any change to a build graph's running record
-(`.jspark-forge/state/graph-*`) and running JSPARK Forge's own hooks from the shell, **hard deny, no CONFIRM** (a
-command that only looks like it might write the record gets Claude Code's normal yes/no prompt instead).
+(`.jspark-forge/state/graph-*`) and running JSPARK Forge's own hooks from the shell, **hard deny, no CONFIRM**.
+**[updated 2026-12-25, issue 18]** `forge-state` never raises a prompt (one held an unattended session for 6.5 hours on
+2026-12-16). It decides by itself: writing the notes file (`state/notes.md`) by its path, or through a variable used for nothing else, never makes a
+command unsure (what else is in the command is still judged); a variable set once,
+earlier in the same line, to a plain value is resolved before its target is judged; a target that still cannot be
+told is allowed when its file name cannot be the record, and otherwise the command is refused at once with the
+simpler form to use (one plain command, or the Write tool), so Claude corrects it and goes on. Every such decision
+is logged (`AUTO`). The hard deny of `graph-*` and `confirm.json` is unchanged.
 
 **Override [owner: typed; builder: mechanism]:** blocked → `deny` with "type CONFIRM <name>" and the line *"Do not
 try an equivalent command; tell the user and stop."* [owner, 2026-11-03 review]; the user's typed `CONFIRM <name>`

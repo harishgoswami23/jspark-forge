@@ -9,7 +9,7 @@ const paths = require('./paths');
 
 
 const CAP_BYTES = 2 * 1024 * 1024;
-const KEEP_AFTER_CAP = new Set(['SAVE', 'BLOCK', 'CONFIRM', 'COMMIT', 'FORGE-ERROR']);
+const KEEP_AFTER_CAP = new Set(['SAVE', 'BLOCK', 'AUTO', 'CONFIRM', 'COMMIT', 'FORGE-ERROR']);
 const ID_WIDTH = 19; // "[a1b2c3d4/9f8e7d6c]"
 const LINE_RE = /^(\d\d:\d\d:\d\d) \[([^\]]*)\]\s+(\S+)\s*(.*)$/;
 
