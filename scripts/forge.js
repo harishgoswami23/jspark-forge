@@ -1043,32 +1043,40 @@ function cliGraph(args) {
   const [sub, name, a3, ...rest] = args || [];
   const sid = process.env.CLAUDE_CODE_SESSION_ID || 'manual';
   const fromAt = args.indexOf('--from');
+  // v0.5.2: a command JSPARK Forge runs by itself (a gate's, an install, an app's start) never skips the block list:
+  // what a hook would hold or ask about is not run.
+  const blocked = cmd => {
+    try {
+      const rules = loadRules(dir);
+      const auto = !approvalsFor(dir, sid, rules);
+      let hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, rules), { all: true, keepDbWrite: auto });
+      if (auto) { // approvals off: only what is still refused holds a gate command; what is let through is logged
+        const { blocks, passed } = withoutApprovals(rules, hits);
+        if (!blocks.length) for (const id of new Set(passed.map(h => h.id))) log.append(dir, { time: new Date(), session: sid, kind: 'AUTO', detail: `${id} allowed (approvals are off, gate runner) :: ${cmd}` });
+        hits = blocks;
+      }
+      return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
+    } catch { return 'the block list could not check it'; }
+  };
   const out = {
-    check: () => graphRun.check(dir, name), start: () => graphRun.start(dir, name, sid), next: () => graphRun.next(dir, name, sid),
-    takeover: () => graphRun.takeover(dir, name, sid),
+    check: () => graphRun.check(dir, name), start: () => graphRun.start(dir, name, sid), next: () => graphRun.next(dir, name, sid, { blocked }),
+    takeover: () => graphRun.takeover(dir, name, sid, { blocked }),
     done: () => graphRun.done(dir, name, a3, fromAt >= 0 ? args[fromAt + 1] : '', sid), fail: () => graphRun.fail(dir, name, a3, rest.join(' '), sid),
     rerun: () => graphRun.rerun(dir, name, a3, sid), stop: () => graphRun.stop(dir, name, sid), status: () => (name ? graphRun.status(dir, name) : graphRun.statusAll(dir)),
-    // v0.5.2: a gate that outlasts one tool call. Its commands never skip the block list: what a hook would hold or ask
-    // about is not run here.
-    gate: () => graphRun.gate(dir, name, a3, sid, { blocked: cmd => {
-      try {
-        const rules = loadRules(dir);
-        const auto = !approvalsFor(dir, sid, rules);
-        let hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, rules), { all: true, keepDbWrite: auto });
-        if (auto) { // approvals off: only what is still refused holds a gate command; what is let through is logged
-          const { blocks, passed } = withoutApprovals(rules, hits);
-          if (!blocks.length) for (const id of new Set(passed.map(h => h.id))) log.append(dir, { time: new Date(), session: sid, kind: 'AUTO', detail: `${id} allowed (approvals are off, gate runner) :: ${cmd}` });
-          hits = blocks;
-        }
-        return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
-      } catch { return 'the block list could not check it'; }
-    } }),
+    gate: () => graphRun.gate(dir, name, a3, sid, { blocked }),
+    app: () => graphRun.app(dir, name, a3, sid, { blocked }),
   }[sub];
-  if (!out) { process.stdout.write('Usage: forge.js graph check|start|next|takeover|done|fail|rerun|stop|status|gate <name> … (graph status with no name lists every open graph)\n'); return; }
-  try { process.stdout.write(out()); } catch (e) {
+  if (!out) { process.stdout.write('Usage: forge.js graph check|start|next|takeover|done|fail|rerun|stop|status|gate|app <name> … (graph status with no name lists every open graph)\n'); return; }
+  const failed = e => {
     if (!e || !e.busy) throw e;
     process.stdout.write(`Build graph ${String(name).replace(/[^a-z0-9-]/g, '')} is busy (another JSPARK Forge update holds it); nothing changed. Try again in a moment.\n`);
-  }
+  };
+  try {
+    const said = out();
+    // The app step waits for the app, so it answers later.
+    if (said && typeof said.then === 'function') said.then(x => process.stdout.write(x), failed).catch(e => process.stdout.write(`JSPARK Forge could not graph: ${e.message}\n`));
+    else process.stdout.write(said);
+  } catch (e) { failed(e); }
 }
 
 // `forge.js schema [table]` (design-v0.3 1.3): the database layout from migration files; read-only, never a live database.

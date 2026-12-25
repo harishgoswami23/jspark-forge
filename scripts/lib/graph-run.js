@@ -15,6 +15,7 @@ const G = require('./graph');
 const P = require('./preflight'); // v0.7: what must be true before a gate starts
 const R = require('./gate-results'); // v0.7: counts and failing test names read from a test runner's output
 const W = require('./worktree'); // make: separate working copies for builders
+const A = require('./app-step'); // make: the step that starts the app
 
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const STEP = G.ID;
@@ -106,6 +107,9 @@ function load(dir, n) {
   if (g.lock) guard.lock = g.lock;
   if (installs.length) guard.installs = installs;
   if (apps.length) guard.apps = apps;
+  // "- if_file:" can leave a gate out, so adding or changing it is asked about too.
+  const ifFiles = g.steps.filter(s => s.kind === 'gate' && s.if_file).map(s => [s.id, s.if_file]);
+  if (ifFiles.length) guard.ifFiles = ifFiles;
   // An approval given ahead holds only while every step is as it was: any change to the steps cancels it.
   let stepsHash = '';
   if (!errs.length) { try { stepsHash = sha(JSON.stringify(snapshot(g))); } catch { /* cannot be approved ahead */ } }
@@ -176,7 +180,7 @@ function busyOther(dir, n, lock) {
     if (!openRun(s)) continue;
     const theirs = s.graph.lock || '';
     if (lock && theirs && lock !== theirs) continue;
-    const x = s.graph.steps.find(k => (k.kind === 'agent' || k.kind === 'gate') && s.steps[k.id] && s.steps[k.id].state === 'running');
+    const x = s.graph.steps.find(k => ['agent', 'gate', 'app'].includes(k.kind) && s.steps[k.id] && s.steps[k.id].state === 'running' && !s.steps[k.id].fixing);
     if (x) return { name: m, step: x.id, why: lock && theirs ? `both carry the lock "${lock}"` : 'a graph with no "- lock:" line runs alone' };
   }
   return null;
@@ -199,6 +203,7 @@ function start(dir, n, sid) {
   const lost = dropChangedAhead(dir, n, L); // approvals given ahead for a graph that has changed since
   return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir, sid) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
 }
+const skips = guard => (guard.ifFiles || []).map(([id, f]) => `${id} (${f})`).join(', ');
 // Installs and app starts do not run at a check step.
 const atChecks = L => (L.guard.installs || L.guard.apps ? '' : ' at its check steps');
 function startRun(dir, n, sid, L) {
@@ -210,6 +215,7 @@ function startRun(dir, n, sid, L) {
     const names = list => list.join(', ') || 'none';
     return `${L.runs.length ? `Build graph ${n} will run these commands by itself${atChecks(L)} (you do not type them):\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : `Build graph ${n} runs no commands.\n`}` +
       `${before ? `Its gates or human steps changed since it was last trusted; now gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}.\n` : ''}` +
+      `${L.guard.ifFiles ? `Skipped when the file is not in the project: ${skips(L.guard)}.\n` : ''}` +
       `${L.guard.noAhead ? `Never approved ahead: ${L.guard.noAhead.join(', ')}.\n` : ''}` +
       `${L.guard.lock ? `Lock: ${L.guard.lock} (its helper steps and gates may run beside graphs that carry another lock name).\n` : ''}` +
       `To allow it, send exactly this as your whole message: TRUST GRAPH ${n}\nAsked again whenever its commands, gates or human steps change.\n`;
@@ -225,7 +231,8 @@ function startRun(dir, n, sid, L) {
     withLock(trustFile(dir), () => { const t = trustOf(dir); if (t.trusted[n] === undefined) { t.trusted[n] = L.runHash; writeJson(trustFile(dir), t); } });
   }
   const steps = {};
-  for (const s of L.g.steps) steps[s.id] = { state: 'waiting', retries: 0 };
+  const fixes = G.fixSteps(L.g); // on standby until the check that names them fails
+  for (const s of L.g.steps) steps[s.id] = { state: fixes.has(s.id) ? 'standby' : 'waiting', retries: 0 };
   const now = Date.now();
   // Approvals the person gave before the start go with the run (the graph is as it was when they were given).
   const ahead = takeAhead(dir, n, L);
@@ -400,6 +407,8 @@ function preflightFor(dir, n, probes) {
 }
 
 // ---------- separate working copies (make design, section 4) ----------
+// A helper is at work on it: handed out, and not waiting for its fix step.
+const helped = st => st.state === 'running' && !st.fixing;
 const COPIES_PER_NEXT = 2; // an install may take 180 s, and one tool call waits 10 minutes at most
 const slashed = p => String(p).replace(/\\/g, '/');
 // Why an install command must not be run (null when it may). Without the caller's own check, anything the block list
@@ -448,7 +457,7 @@ function prepareFor(dir, n, { shell, blocked, sid, ask, takeover, L } = {}) {
     const deps = G.deps(s.graph);
     const byId = new Map(s.graph.steps.map(x => [x.id, x]));
     // An owner that changes interrupts the helpers under way, which then hold no place.
-    let free = s.graph.maxParallel - (s.owner === sid ? s.graph.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').length : 0);
+    let free = s.graph.maxParallel - (s.owner === sid ? s.graph.steps.filter(x => x.kind === 'agent' && helped(s.steps[x.id])).length : 0);
     let made = 0;
     for (const x of G.order(s.graph).map(id => byId.get(id))) {
       if (free <= 0 || made >= COPIES_PER_NEXT) break;
@@ -525,6 +534,34 @@ function noteFlaky(st, run) {
   if (unnamed && !st.flaky.length) st.flakyUnnamed = true;
 }
 
+// ---------- fix rounds (make design, settled point 3) ----------
+const STOPS = ' Show the user the command and its output; the run is stopped.';
+// A failed check with "- on_fail:" goes to its fix step instead of stopping the run, while rounds are left: a gate or
+// an app step waits to run again, a helper step keeps its report and stays handed out. -> false: the failure stands.
+function fixOrFail(s, x, st, reason, detail) {
+  const used = st.fixRounds || 0;
+  const fix = x.onFail ? s.steps[x.onFail] : null;
+  if (!fix || used >= x.fixRounds) return false;
+  if (fix.fixFor) { // the earlier round stays on record, with what it cost
+    fix.rounds = (fix.rounds || []).concat([{ round: used, for: fix.fixFor, reason: fix.reason, doneAt: fix.doneAt, minutes: fix.minutes, tokens: fix.tokens }]);
+  }
+  for (const k of ['outputs', 'doneAt', 'handedAt', 'minutes', 'tokens', 'helperMs']) delete fix[k];
+  Object.assign(fix, { state: 'waiting', retries: 0, fixFor: x.id, reason, detail });
+  Object.assign(st, { fixRounds: used + 1, fixing: x.onFail, reason });
+  if (x.kind !== 'agent') {
+    st.state = 'waiting';
+    for (const k of ['runner', 'phase', 'pending', 'passed', 'interrupted']) delete st[k];
+  }
+  return true;
+}
+const goingOn = (n, x, st) => `Not stopped: fix round ${st.fixRounds} of ${x.fixRounds} goes to ${x.onFail}. Now run: node "${FORGE_JS}" graph next ${n}`;
+// What to say after a gate's command: a gate just failed (not refused) may go to its fix step.
+function gateEnded(s, n, x, st, msg) {
+  if (st.state !== 'failed' || st.refused) return msg;
+  const log = ((st.runs || [])[st.runs.length - 1] || {}).log;
+  return fixOrFail(s, x, st, st.reason, log) ? msg.replace(STOPS, ` ${goingOn(n, x, st)}`) : msg;
+}
+
 // One gate command ended with this exit code: record the run and move the gate on.
 // -> { msg, cont }: cont true = the gate needs another command (msg may be null); otherwise the gate is done or failed.
 function settleGate(n, id, x, st, cmd, exit, extra) {
@@ -540,7 +577,7 @@ function settleGate(n, id, x, st, cmd, exit, extra) {
     }
     const where = st.phase === 'retry' ? ' (the retry of what failed)' : (st.phase === 'confirm' ? ' (the full run after the retry)' : '');
     st.state = 'failed'; st.reason = `${what} exited ${exit}${where}`;
-    return { msg: `${lbl(id, 'gate')} failed: ${st.reason}.${tail} Show the user the command and its output; the run is stopped.` };
+    return { msg: `${lbl(id, 'gate')} failed: ${st.reason}.${tail} ${STOPS.slice(1)}` };
   }
   if (st.phase === 'retry') {
     st.phase = 'confirm'; st.pending = x.run.slice(); st.passed = [];
@@ -558,14 +595,27 @@ function settleGate(n, id, x, st, cmd, exit, extra) {
 // Time and tokens so far, printed by every graph next: an expensive step shows while there is still a choice.
 const kTok = t => (t >= 1000 ? `${Math.round(t / 1000)}k` : String(t));
 function costLine(g, s) {
-  const ids = g.steps.filter(x => x.kind !== 'parallel').map(x => x.id);
+  const ids = g.steps.filter(x => x.kind !== 'parallel' && !(s.steps[x.id] && s.steps[x.id].state === 'standby')).map(x => x.id);
   const done = ids.filter(i => s.steps[i] && s.steps[i].state === 'done' && s.steps[i].doneAt);
   if (!done.length) return '';
   const fig = (m, t) => `${Math.round(m * 10) / 10} min${t ? `, ${kTok(t)} tokens` : ''}`;
-  const min = done.reduce((a, i) => a + (s.steps[i].minutes || 0), 0);
-  const tok = done.reduce((a, i) => a + (s.steps[i].tokens || 0), 0);
+  const spent = done.map(i => s.steps[i]).concat(ids.flatMap(i => (s.steps[i] && s.steps[i].rounds) || [])); // earlier fix rounds count too
+  const min = spent.reduce((a, v) => a + (v.minutes || 0), 0);
+  const tok = spent.reduce((a, v) => a + (v.tokens || 0), 0);
   const last = done.slice().sort((a, b) => s.steps[b].doneAt - s.steps[a].doneAt)[0];
   return `So far: ${done.length} of ${ids.length} steps done, ${fig(min, tok)} (last: ${last}, ${fig(s.steps[last].minutes || 0, s.steps[last].tokens || 0)}). Tokens are counted for helper steps only.`;
+}
+
+const appCmd = (n, id) => `node "${FORGE_JS}" graph app ${n} ${id}`;
+// What a fix step's hand-out adds: which failure it is for, where to read about it, and where to work.
+function fixNote(s, st) {
+  const x = s.graph.steps.find(k => k.id === st.fixFor);
+  const t = s.steps[st.fixFor];
+  if (!x || !t) return '';
+  const copy = x.worktree && t.worktree && !t.worktree.removed ? t.worktree : null;
+  return ` This is fix round ${t.fixRounds} of ${x.fixRounds} for step ${x.id}, which failed: ${clean(t.reason || st.reason, 300)}.` +
+    `${st.detail ? ` Log of the failed run: ${st.detail}.` : ''}` +
+    `${copy ? ` Work in its working copy: ${slashed(copy.path)}. Finish the rebase onto ${s.branch} there and commit; do not push or merge.` : ''}`;
 }
 
 // opts.takeover: `graph takeover <name>`, the user's choice to move a live run to this session.
@@ -597,7 +647,7 @@ function next(dir, n, sid, opts = {}) {
           `If that session has ended, take the run over: node "${FORGE_JS}" graph takeover ${n}\n`;
       }
       // Helpers die with their session; a gate's commands and a human step's answer do not need it (review M3).
-      const was = s.graph.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').map(x => x.id);
+      const was = s.graph.steps.filter(x => x.kind === 'agent' && helped(s.steps[x.id])).map(x => x.id);
       for (const k of was) s.steps[k].state = 'interrupted';
       s.owner = sid;
       if (was.length) out.push(`Interrupted in an earlier session: ${was.join(', ')}. Ask the user: run again (node "${FORGE_JS}" graph rerun ${n} <step>) or stop (node "${FORGE_JS}" graph stop ${n}).`);
@@ -637,7 +687,7 @@ function next(dir, n, sid, opts = {}) {
       settle(g, s);
     }
     if (s.ahead && !Object.keys(s.ahead).length) delete s.ahead;
-    if (g.steps.every(x => s.steps[x.id].state === 'done')) {
+    if (g.steps.every(x => ['done', 'standby'].includes(s.steps[x.id].state))) {
       s.finished = Date.now(); setOpen(dir, n, false);
       const fl = g.steps.filter(x => flakyText(s.steps[x.id])).map(x => `${x.id}: ${flakyText(s.steps[x.id])}`);
       if (fl.length) out.push(`Flaky in this run (failed, then passed with no change to the code; a flaky test is not a fixed test). Tell the user: ${fl.join(' | ')}`);
@@ -646,7 +696,8 @@ function next(dir, n, sid, opts = {}) {
     }
     const byId = new Map(g.steps.map(x => [x.id, x]));
     const ready = G.order(g).map(id => byId.get(id))
-      .filter(x => x.kind !== 'parallel' && s.steps[x.id].state === 'waiting' && (deps.get(x.id) || []).every(d => s.steps[d].state === 'done'));
+      .filter(x => x.kind !== 'parallel' && s.steps[x.id].state === 'waiting' && (deps.get(x.id) || []).every(d => s.steps[d].state === 'done'))
+      .filter(x => !s.steps[x.id].fixing || s.steps[s.steps[x.id].fixing].state === 'done'); // its fix step first
     const refused = Object.keys(s.steps).filter(k => s.steps[k].state === 'failed');
     if (refused.length && !ready.length && !Object.values(s.steps).some(v => v.state === 'running' || v.state === 'interrupted')) {
       s.stopped = `refused: ${refused.join(', ')}`; setOpen(dir, n, false);
@@ -655,7 +706,7 @@ function next(dir, n, sid, opts = {}) {
         `${left.length ? ` Not run, because they depend on it: ${left.join(', ')}.` : ''} Everything else is done. Tell the user.`]).join('\n')}\n`;
     }
     const pct = planPct(dir, sid);
-    let running = g.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').length;
+    let running = g.steps.filter(x => x.kind === 'agent' && helped(s.steps[x.id])).length;
     let capSaid = false, unknownSaid = false;
     const outputs = {};
     for (const v of Object.values(s.steps)) Object.assign(outputs, v.outputs || {});
@@ -666,6 +717,9 @@ function next(dir, n, sid, opts = {}) {
         out.push(`${lbl(x.id, x.kind)} is not started: build graph ${held.name} has ${held.step} under way, and the two never run at the same moment (${held.why}). Nothing failed; run graph next again when that step is done.`);
         continue;
       }
+      // Handed out again after its fix step: the failure is behind it.
+      if (st.fixing) { delete st.fixing; delete st.reason; }
+      delete st.pendingReport; delete st.pendingHead;
       if (x.kind === 'agent') {
         if (pct !== null && pct >= 95) { // the cap holds back helpers only: human steps and gates go ahead
           if (!capSaid) out.push(`Plan usage is at ${pct} %: no new helper steps until it drops.`);
@@ -688,11 +742,12 @@ function next(dir, n, sid, opts = {}) {
         if (copy) st.worktree = { path: copy.path, branch: copy.branch, base: copy.base };
         const where = copy ? ` Work only in this folder, a separate working copy on branch ${copy.branch}: ${slashed(copy.path)}. Commit there; do not push or merge.${copy.note ? ` In that folder: ${copy.note}.` : ''}` : '';
         st.state = 'running'; st.handedAt = Date.now();
+        const fix = st.fixFor ? fixNote(s, st) : '';
         const inputs = x.needs.map(f => `${f}=${clean(outputs[f], 200)}`).join('; ');
         out.push(`${lbl(x.id, 'agent')}: use the Agent tool with subagent_type "jspark-forge:${x.helper}" and description "[graph ${n}/${x.id}] ${x.id}".` +
           `${x.brief ? ` Brief: ${clean(x.brief, 200)}.` : ''}${inputs ? ` Inputs: ${inputs}.` : ''} Return exactly: ${x.gives.length ? x.gives.join(', ') : 'nothing'}.` +
           ` Then write those fields as JSON with the Write tool to .jspark-forge/state/report-${x.id}.json and run, as a command of its own: node "${FORGE_JS}" graph done ${n} ${x.id} --from .jspark-forge/state/report-${x.id}.json` +
-          ` (if the step fails: node "${FORGE_JS}" graph fail ${n} ${x.id} "<reason>").${where}`);
+          ` (if the step fails: node "${FORGE_JS}" graph fail ${n} ${x.id} "<reason>").${where}${fix}`);
       } else if (x.kind === 'gate') {
         if (x.ifFile && !fs.existsSync(path.join(dir, x.ifFile))) {
           st.state = 'done'; st.handedAt = st.doneAt = Date.now(); st.note = `skipped: ${x.ifFile} is not there`;
@@ -717,10 +772,14 @@ function next(dir, n, sid, opts = {}) {
         st.state = 'running'; st.handedAt = Date.now(); st.pending = x.run.slice(); st.passed = []; delete st.runner; delete st.interrupted;
         st.phase = 'full'; st.retried = false;
         out.push(`${lbl(x.id, 'gate')}: Run each command with the Bash tool exactly as written, one per call, from the project folder, not in the background:\n` +
-          `${x.run.map(r => `  ${r}`).join('\n')}\nJSPARK Forge records each exit code; a failing one stops the run.\n` +
+          `${x.run.map(r => `  ${r}`).join('\n')}\nJSPARK Forge records each exit code; ${x.onFail && (st.fixRounds || 0) < x.fixRounds ? 'if one fails, the run is not stopped: run graph next, which hands out a fix round' : 'a failing one stops the run'}.\n` +
           `If a command can take longer than 9 minutes (one tool call waits 10 at most, and a command moved to the background is not recorded), run this instead, with the Bash tool, in the background: node "${FORGE_JS}" graph gate ${n} ${x.id}\n` +
           `It runs the same commands and records their exit codes itself, keeps each run's output in a log file and reports the counts and the failing tests. When it ends, run graph next again.` +
           `${x.retry ? `\nIf the command fails, the gate is not failed yet: only what failed runs again (${x.retry}), and then the full command must pass once more. graph gate does all three by itself.` : ''}`);
+      } else if (x.kind === 'app') {
+        st.state = 'running'; st.handedAt = Date.now(); delete st.runner;
+        out.push(`${lbl(x.id, 'app')}: run this with the Bash tool as a command of its own, with a 5-minute limit, not in the background: ${appCmd(n, x.id)}\n` +
+          `It starts the app with "${x.start}", waits for ${x.url} to answer and leaves it running.`);
       } else if (x.kind === 'human') {
         st.state = 'running'; st.handedAt = Date.now();
         out.push(`${lbl(x.id, 'human')}: Show the user: ${clean(x.say, 300)} Then stop and wait; only the user's own message DONE ${x.id} completes it.`);
@@ -732,6 +791,7 @@ function next(dir, n, sid, opts = {}) {
       // A gate left running with nobody running it (its command was moved to the background, or the session was cut off).
       for (const x of g.steps) {
         const v = s.steps[x.id];
+        if (x.kind === 'app' && v.state === 'running' && !runnerLive(v.runner)) out.push(`${lbl(x.id, 'app')} still needs: ${appCmd(n, x.id)}`);
         if (x.kind !== 'gate' || v.state !== 'running' || runnerLive(v.runner)) continue;
         const left = (v.pending || []).filter(c => !(v.passed || []).includes(c));
         if (left.length) out.push(`${lbl(x.id, 'gate')} still needs: ${left.map(c => clean(c, 120)).join('; ')}${PHASE_NOTE[v.phase] ? ` (${PHASE_NOTE[v.phase]})` : ''}. Run them with the Bash tool, or all of them (any length of time) in the background with: node "${FORGE_JS}" graph gate ${n} ${x.id}`);
@@ -763,10 +823,22 @@ function adopt(dir, s, L, pre) {
     const st = { state: 'waiting', retries: 0 };
     if (was && x.kind !== 'parallel') {
       for (const k of ['runs', 'flaky', 'flakyUnnamed', 'reason']) if (was[k] !== undefined) st[k] = was[k];
-      if (was.state !== 'waiting') reset.push(x.id);
+      if (was.state !== 'waiting' && was.state !== 'standby') reset.push(x.id);
+      if (was.app) st.app = was.app; // so that the app it started can still be stopped
     }
     steps[x.id] = st;
     delete pre[x.id]; // its "before:" lines were checked as they were
+  }
+  // A fix step waits on standby unless a step that stays as it was still waits for it.
+  const fixes = new Set(graph.steps.map(x => x.onFail).filter(Boolean));
+  for (const x of work) {
+    const st = steps[x.id];
+    if (!fixes.has(x.id)) { if (st.state === 'standby') st.state = 'waiting'; continue; }
+    const asked = graph.steps.find(k => k.onFail === x.id && steps[k.id].fixing === x.id);
+    if (asked && st !== s.steps[x.id]) { // the fix step itself changed: the round it is in carries over
+      const was = s.steps[x.id] || {};
+      Object.assign(st, { fixFor: asked.id, reason: was.reason, detail: was.detail, rounds: was.rounds });
+    } else if (!asked && st.state !== 'done') st.state = 'standby';
   }
   const now = new Map(graph.steps.map(x => [x.id, x]));
   const commands = x => (x && x.kind === 'gate' ? x.run.concat(x.retry ? [x.retry] : []) : []);
@@ -792,7 +864,7 @@ function adoptionText(a) {
   if (a.reset.length) parts.push(`run again: ${a.reset.join(', ')}`);
   return `Changed while running, taken over without anyone's approval at ${stamp(a.at)}: ${parts.join('; ') || 'steps changed'}`;
 }
-const takeover = (dir, n, sid) => next(dir, n, sid, { takeover: true });
+const takeover = (dir, n, sid, opts) => next(dir, n, sid, Object.assign({}, opts, { takeover: true }));
 
 // Evidence (review M4): a SubagentStart of exactly jspark-forge:<helper> (plugin helpers report their plugin's name,
 // spike J), in the run's own session, since the step was handed out, not used for another step.
@@ -816,12 +888,10 @@ function done(dir, n, id, file, sid) {
   let rep;
   try { rep = JSON.parse(fs.readFileSync(path.resolve(String(file || '')), 'utf8')); } catch { return 'Could not read the report file as JSON; nothing recorded.\n'; }
   if (!rep || typeof rep !== 'object' || Array.isArray(rep)) return 'The report must be a JSON object of the declared fields.\n';
-  const commitKey = k => /(^|_)commit$/.test(k);
-  // After a rebase the record holds the new commit; the builder's report still names the one it made.
-  const withCommit = sha1 => Object.fromEntries(Object.entries(rep).map(([k, v]) => [k, commitKey(k) ? sha1 : v]));
   const judge = st => {
-    if (st.state === 'done') return sameReport(st.rebased ? withCommit(st.rebased.to) : rep, st) ? `${id} is already done; the same report is ignored.\n` : `Refused: ${id} was already reported with other values. Tell the user.\n`;
+    if (st.state === 'done') return sameReport(st.rebased ? withCommit(rep, st.rebased.to) : rep, st) ? `${id} is already done; the same report is ignored.\n` : `Refused: ${id} was already reported with other values. Tell the user.\n`;
     if (st.state !== 'running') return `${id} is not running (not handed out yet); run node "${FORGE_JS}" graph next ${n} first.\n`;
+    if (st.fixing) return waitsFor(id, st);
     return null;
   };
   const early = judge(s0.steps[id]);
@@ -844,17 +914,21 @@ function done(dir, n, id, file, sid) {
   }
   const noHelper = `Refused: no ${x.helper} helper ran since ${id} was handed out. Dispatch jspark-forge:${x.helper} for it first.\n`;
   // A working copy is taken over by git, outside the record's lock; the helper is checked first, so nothing is moved
-  // for a report that would be refused.
+  // for a report that would be refused. A fix step's report also takes over the copy of the step it was asked to fix.
+  const tid = copy ? id : s0.steps[id].fixFor;
+  const t0 = copy ? null : s0.steps[tid];
+  const held = t0 && t0.fixing === id && t0.pendingReport ? t0 : null; // a report that waits for this fix
+  const target = copy || (held && held.worktree);
   let taken = null;
-  if (copy) {
+  if (target) {
     if (!evidenceFor(s0, x.helper, s0.steps[id].handedAt || 0)) return noHelper;
-    const from = String(spawnSync('git', ['--no-optional-locks', 'rev-parse', 'HEAD'], { cwd: copy.path, encoding: 'utf8', timeout: 3000, windowsHide: true }).stdout || '').trim();
-    taken = W.accept(dir, copy, s0.branch);
+    const from = String(spawnSync('git', ['--no-optional-locks', 'rev-parse', 'HEAD'], { cwd: target.path, encoding: 'utf8', timeout: 3000, windowsHide: true }).stdout || '').trim();
+    taken = W.accept(dir, target, s0.branch);
     if (!taken.ok && taken.kind !== 'conflict') return `Refused: ${taken.reason}. Nothing recorded; fix it and report again.\n`;
-    taken.from = from;
+    taken.from = held ? held.pendingHead : from;
   }
   let accepted = false;
-  const said = (copy ? updatePatiently : update)(dir, n, s => {
+  const said = (target ? updatePatiently : update)(dir, n, s => {
     if (!s || s.startedAt !== s0.startedAt) return `Build graph ${n} was restarted while this report was checked; nothing recorded.\n`;
     seen(s, sid);
     const st = s.steps[id];
@@ -863,20 +937,46 @@ function done(dir, n, id, file, sid) {
     const ev = evidenceFor(s, x.helper, st.handedAt || 0);
     if (!ev) return noHelper;
     ev.used = id;
-    if (taken && !taken.ok) { // a rebase conflict: never resolved here; the copy is kept
-      st.state = 'failed'; st.reason = taken.reason;
-      return `${id} failed: ${st.reason}. Its working copy is kept: ${slashed(copy.path)}. The run is stopped. Show this to the user.\n`;
-    }
-    st.state = 'done'; st.doneAt = Date.now(); st.outputs = taken && taken.rebased ? withCommit(taken.head) : rep;
-    if (taken && taken.rebased) st.rebased = { from: taken.from, to: taken.head };
-    st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
-    accepted = !!taken;
-    return `${id} done. Continue: node "${FORGE_JS}" graph next ${n}\n`;
+    if (copy && !taken.ok) return conflicted(s, n, x, st, taken, rep);
+    finish(st, rep, copy ? taken : null);
+    accepted = !!copy;
+    const t = held && s.steps[tid];
+    if (!t || t.fixing !== id || !t.pendingReport) return `${id} done. Continue: node "${FORGE_JS}" graph next ${n}\n`;
+    const xt = s.graph.steps.find(k => k.id === tid);
+    if (!taken.ok) return `${id} done. ${conflicted(s, n, xt, t, taken, t.pendingReport)}`;
+    finish(t, t.pendingReport, taken);
+    for (const k of ['fixing', 'reason', 'pendingReport', 'pendingHead']) delete t[k];
+    accepted = true;
+    return `${id} done. ${tid} is done too: its earlier report is accepted. Continue: node "${FORGE_JS}" graph next ${n}\n`;
   });
   if (!accepted) return said;
-  if (!W.remove(dir, copy)) return `${said}Its working copy could not be removed and is still there: ${slashed(copy.path)}\n`;
-  updatePatiently(dir, n, s => { const st = s && s.steps[id]; if (st && st.worktree) st.worktree.removed = true; });
+  const owner = copy ? id : tid;
+  if (!W.remove(dir, target)) return `${said}Its working copy could not be removed and is still there: ${slashed(target.path)}\n`;
+  updatePatiently(dir, n, s => { const st = s && s.steps[owner]; if (st && st.worktree) st.worktree.removed = true; });
   return said;
+}
+
+const commitKey = k => /(^|_)commit$/.test(k);
+// After a rebase the record holds the new commit; the builder's report still names the one it made.
+const withCommit = (rep, sha1) => Object.fromEntries(Object.entries(rep).map(([k, v]) => [k, commitKey(k) ? sha1 : v]));
+const waitsFor = (id, st) => `${id} is waiting for fix step ${st.fixing}; report or fail that step instead.\n`;
+// taken: what W.accept said for a working copy, null for a step without one. A head that is not the commit the builder
+// started from was rebased, by JSPARK Forge now or by the fix step before.
+function finish(st, rep, taken) {
+  const moved = !!taken && (taken.rebased || (!!st.pendingHead && taken.head !== st.pendingHead));
+  st.state = 'done'; st.doneAt = Date.now(); st.outputs = moved ? withCommit(rep, taken.head) : rep;
+  if (moved) st.rebased = { from: taken.from, to: taken.head };
+  st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
+}
+// A rebase conflict is never resolved here and the copy is kept: a fix step gets it, or the step fails.
+function conflicted(s, n, x, st, taken, rep) {
+  const reason = taken.reason;
+  if (fixOrFail(s, x, st, reason)) {
+    st.pendingReport = rep; st.pendingHead = st.pendingHead || taken.from;
+    return `${lbl(x.id, 'agent')} failed: ${reason}. ${goingOn(n, x, st)}\n`;
+  }
+  st.state = 'failed'; st.reason = reason; delete st.fixing; delete st.pendingReport;
+  return `${x.id} failed: ${reason}. Its working copy is kept: ${slashed(st.worktree.path)}. The run is stopped. Show this to the user.\n`;
 }
 
 function fail(dir, n, id, reason, sid) {
@@ -889,6 +989,7 @@ function fail(dir, n, id, reason, sid) {
     seen(s, sid);
     const st = s.steps[id];
     if (st.state !== 'running') return `${id} is not running.\n`;
+    if (st.fixing) return waitsFor(id, st);
     if (!st.retries) { st.retries = 1; st.state = 'waiting'; st.reason = clean(reason, 200); return `${id} failed (${st.reason}); it will retry once at the next node "${FORGE_JS}" graph next ${n}.\n`; }
     st.state = 'failed'; st.reason = clean(reason, 200);
     return `${id} failed again (${st.reason}); the run is stopped. Show this to the user.\n`;
@@ -934,9 +1035,12 @@ function stop(dir, n, sid) {
 // A helper step was handed to a helper (JSPARK Forge cannot see whether the helper is alive); a human step that was
 // handed out is waiting for the user.
 function stateWord(kind, v) {
+  if (v && v.state === 'standby') return 'standby (runs only if its check fails)';
   if (!v || v.state !== 'running') return v ? v.state : 'unknown';
+  if (v.fixing) return `waiting for fix step ${v.fixing}`;
   if (kind === 'human') return 'waiting for the user';
   if (kind === 'agent') return 'handed to a helper';
+  if (kind === 'app' && !runnerLive(v.runner)) return 'waiting to be run';
   if (kind !== 'gate' || runnerLive(v.runner)) return 'running';
   const all = Array.isArray(v.pending) ? v.pending : [];
   const ok = all.filter(c => (v.passed || []).includes(c)).length;
@@ -950,7 +1054,7 @@ function summary(dir, n) {
   const s = readJson(stateFile(dir, n));
   if (!s || !s.graph) return null;
   const kind = new Map(s.graph.steps.map(x => [x.id, x.kind]));
-  const ids = s.graph.steps.filter(x => x.kind !== 'parallel').map(x => x.id);
+  const ids = s.graph.steps.filter(x => x.kind !== 'parallel' && !(s.steps[x.id] && s.steps[x.id].state === 'standby')).map(x => x.id);
   const doneN = ids.filter(i => s.steps[i] && s.steps[i].state === 'done').length;
   const now = ids.filter(i => s.steps[i] && ['running', 'interrupted', 'failed'].includes(s.steps[i].state)).map(i => `${i} ${stateWord(kind.get(i), s.steps[i])}`);
   return { name: n, task: `Build graph ${n}`, step: `${doneN} of ${ids.length} done${now.length ? `; ${now.join(', ')}` : ''}`, text: `Build graph ${n}: ${doneN} of ${ids.length} steps done${now.length ? `; ${now.join(', ')}` : ''}${s.stopped ? ` (stopped: ${s.stopped})` : ''}.` };
@@ -979,6 +1083,7 @@ function status(dir, n) {
     const earlier = v.state !== 'failed' && (s.adopted || []).some(a => a.reset.includes(k)) ? 'earlier: ' : ''; // from before it was reset
     lines.push(`- ${k}: ${stateWord(kinds.get(k), v)}${aheadOf(k, v)}${v.reason ? ` (${earlier}${v.reason})` : ''}${live(k, v)}${v.tokens ? `, ${v.tokens} tokens` : ''}${v.minutes ? `, ${v.minutes} min` : ''}`);
     if (v.state === 'failed' && v.worktree && !v.worktree.removed && fs.existsSync(v.worktree.path)) lines.push(`    working copy kept: ${slashed(v.worktree.path)}`);
+    if (v.app && v.app.url) lines.push(`    app: ${v.app.url} (process ${v.app.pid}); log: ${v.app.log}`);
     for (const r of (v.runs || []).slice(-5)) lines.push(runLine(r));
     if (flakyText(v)) lines.push(`    flaky (failed, then passed with no change to the code; not fixed): ${flakyText(v)}`);
     const lastLog = (v.runs || []).map(r => r.log).filter(Boolean).pop();
@@ -1015,7 +1120,7 @@ function onSubagentStart(dir, input) {
   const need = m => {
     const s = readJson(stateFile(dir, m));
     if (!openRun(s) || s.owner !== input.session_id) return 0;
-    const steps = s.graph.steps.filter(k => k.kind === 'agent' && `jspark-forge:${k.helper}` === type && s.steps[k.id].state === 'running');
+    const steps = s.graph.steps.filter(k => k.kind === 'agent' && `jspark-forge:${k.helper}` === type && helped(s.steps[k.id]));
     if (!steps.length) return 0;
     const since = Math.min(...steps.map(k => s.steps[k.id].handedAt || 0));
     return steps.length - (s.evidence || []).filter(e => !e.used && e.type === type && e.session === s.owner && e.at >= since).length;
@@ -1072,7 +1177,12 @@ function onCommand(dir, input, ok) {
       if (cut) { runRecord(st, cmd, '?', { code }); st.interrupted = Date.now(); return; }
       const x = s.graph.steps.find(k => k.id === id) || { run: st.pending.slice(), retry: '' };
       const exit = ok ? 0 : (Number((String(input.error || '').match(/exit code (\d+)/i) || [])[1]) || '?');
-      settleGate(n, id, x, st, cmd, exit, { sum, code });
+      const extra = { sum, code };
+      if (x.onFail && exit !== 0 && text) { // the fix step is given the output, so it is kept in a log
+        const log = logFile(dir, n, id, nextRunNo(st));
+        try { fs.mkdirSync(path.dirname(log), { recursive: true }); fs.writeFileSync(log, text); extra.log = paths.display(dir, log); } catch { /* none */ }
+      }
+      gateEnded(s, n, x, st, settleGate(n, id, x, st, cmd, exit, extra).msg || '');
       return;
     }
   });
@@ -1204,7 +1314,8 @@ function gate(dir, n, id, sid, opts = {}) {
         if (!x || !same(x, t) || !t.pending.includes(cmd)) return { msg: `${id} changed while its command ran (the run was stopped, started again or moved); the result was not recorded.` };
         seen(x, sid);
         const step = x.graph.steps.find(k => k.id === id) || { run: t.pending.slice(), retry: '' };
-        return settleGate(n, id, step, t, cmd, r.status, extra);
+        const v = settleGate(n, id, step, t, cmd, r.status, extra);
+        return v.cont ? v : { msg: gateEnded(x, n, step, t, v.msg) };
         });
       } catch (e) {
         if (!e || !e.busy) throw e;
@@ -1216,6 +1327,84 @@ function gate(dir, n, id, sid, opts = {}) {
       return `${verdict.msg}\n`;
     }
   } finally { release(); }
+}
+
+// ---------- the app step (make design, section 5) ----------
+// `graph app <name> <step>`: starts the app with the step's "start:" command, waits for its address, takes screenshots
+// and leaves it running. The same owner, run and hand-out checks as graph gate.
+// opts: blocked (cmd -> reason or null), start and shots (app-step's; for tests).
+async function app(dir, n, id, sid, opts = {}) {
+  if (!NAME.test(String(n || ''))) return BAD_NAME;
+  const mine = { pid: process.pid, at: Date.now() };
+  let x = null, runStarted = 0, handed = 0, earlier = null;
+  const refused = update(dir, n, s => {
+    if (!s) return `Build graph ${n} has not started.\n`;
+    if (!s.graph) return OLD_RECORD(n);
+    if (s.stopped) return `Build graph ${n} is stopped (${s.stopped}).\n`;
+    if (s.finished) return `Build graph ${n} is finished.\n`;
+    x = STEP.test(String(id || '')) && s.graph.steps.find(k => k.id === id);
+    if (!x) return `Build graph ${n} has no step "${clean(id, 40)}".\n`;
+    if (x.kind !== 'app') return `${id} is not an app step.\n`;
+    if (s.owner !== sid) return `Build graph ${n} is being run by another session; its app step runs there.\n`;
+    const st = s.steps[id];
+    if (st.state !== 'running') return `${id} is not running (${st.state}); run node "${FORGE_JS}" graph next ${n} first.\n`;
+    if (runnerLive(st.runner)) return `${id} is already being run (started ${clockOf(st.runner.at)}); wait for it to end.\n`;
+    st.runner = mine; seen(s, sid);
+    runStarted = s.startedAt || 0; handed = st.handedAt || 0; earlier = st.app;
+    return null;
+  });
+  if (refused) return refused;
+  const same = (s, st) => !!st && s.owner === sid && !s.stopped && !s.finished && (s.startedAt || 0) === runStarted && (st.handedAt || 0) === handed && st.state === 'running';
+  const gone = `${id} is no longer running in this session and run; nothing was recorded.\n`;
+  try {
+    const why = (opts.blocked || (cmd => heldByBlockList(dir, sid, cmd)))(x.start);
+    if (why && !approvals(dir, sid)) {
+      const reason = `"${clean(x.start, 120)}" was not run (${clean(why, 200)})`;
+      const marked = update(dir, n, s => {
+        const st = s && s.steps[id];
+        if (!s || !same(s, st)) return false;
+        Object.assign(st, { state: 'failed', reason, refused: true });
+        return true;
+      });
+      if (!marked) return gone;
+      return `${lbl(id, 'app')} failed: ${reason}. Do not run it with the Bash tool either. Tell the user, and carry on with what does not depend on ${id}: node "${FORGE_JS}" graph next ${n}\n`;
+    }
+    if (why) return `Not run: "${clean(x.start, 120)}" (${clean(why, 200)}). Tell the user; the app step never runs what the block list would hold.\n`;
+    // An app this step started before would answer in place of the new one. An old mark is left alone: its process
+    // number may belong to something else by now.
+    if (earlier && Date.now() - earlier.at < RUNNER_MAX_MS && A.alive(earlier.pid)) {
+      A.stop(earlier.pid);
+      for (let i = 0; i < 50 && A.alive(earlier.pid); i++) sleep(100);
+    }
+    const log = path.join(paths.forgeDir(dir), 'state', `applog-${n}-${id}.log`);
+    const logShown = paths.display(dir, log);
+    const r = await (opts.start || A.start)({ dir, cmd: x.start, url: x.url, log, shell: gateShell() });
+    const outDir = path.join(paths.repoForgeDir(dir), 'make', n.replace(/-build$/, ''), 'shots');
+    const pics = r.ok ? await (opts.shots || A.shots)({ dir, url: x.url, paths: x.shots, outDir }) : { files: [], note: '' };
+    const shown = pics.files.map(f => paths.display(dir, f));
+    const said = updatePatiently(dir, n, s => {
+      const st = s && s.steps[id];
+      if (!s || !same(s, st)) return null;
+      seen(s, sid);
+      if (r.ok) {
+        st.state = 'done'; st.doneAt = Date.now(); delete st.reason;
+        st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
+        st.app = { pid: r.pid, port: r.port, url: x.url, at: st.doneAt, log: logShown, shots: shown, note: pics.note };
+        const pictures = [shown.length ? `Screenshots: ${shown.join(', ')}.` : '', pics.note ? `${pics.note}.` : ''].filter(Boolean).join(' ');
+        return `${lbl(id, 'app')} passed: ${x.url} answers (status ${r.status}). The app is left running (process ${r.pid}). ${pictures || 'No screenshots.'} Now run: node "${FORGE_JS}" graph next ${n}\n`;
+      }
+      st.state = 'failed'; st.reason = clean(r.reason, 300);
+      const tail = r.tail ? `\n--- last lines of ${logShown} ---\n${r.tail}\n--- end ---` : '';
+      const head = `${lbl(id, 'app')} failed: ${st.reason}.`;
+      if (fixOrFail(s, x, st, st.reason, logShown)) return `${head} ${goingOn(n, x, st)}${tail}\n`;
+      return `${head} Show the user the command and its output; the run is stopped.${tail}\n`;
+    });
+    if (said !== null) return said;
+    if (r.ok) A.stop(r.pid); // nobody would know about it
+    return gone;
+  } finally {
+    try { update(dir, n, s => { const st = s && s.steps[id]; if (st && st.runner && st.runner.pid === mine.pid) delete st.runner; }); } catch { /* the mark names a dead process: it does not block */ }
+  }
 }
 
 // ---------- TRUST GRAPH <name>, the person's own whole message ----------
@@ -1240,7 +1429,7 @@ function trustOne(dir, n, dry) {
   if (asked && L.runHash !== asked) return { ok: false, why: `build graph ${n}'s commands changed since they were shown. Run node "${FORGE_JS}" graph start ${n} again to see them.` };
   const names = list => list.join(', ') || 'none';
   const cmds = L.runs.length ? `the commands it runs by itself at its check steps: ${L.runs.join('; ')}` : 'it runs no commands';
-  const rest = `gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}${L.guard.noAhead ? `; never approved ahead: ${L.guard.noAhead.join(', ')}` : ''}${L.guard.lock ? `; lock: ${L.guard.lock}` : ''}`;
+  const rest = `gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}${L.guard.ifFiles ? `; skipped when the file is not there: ${skips(L.guard)}` : ''}${L.guard.noAhead ? `; never approved ahead: ${L.guard.noAhead.join(', ')}` : ''}${L.guard.lock ? `; lock: ${L.guard.lock}` : ''}`;
   if (!asked && t0.trusted[n] === L.runHash) return { ok: true, text: `build graph ${n} is already trusted as it is now (${cmds}; ${rest}). Nothing changed.` };
   if (!dry) withLock(trustFile(dir), () => { const tr = trustOf(dir); tr.trusted[n] = L.runHash; delete tr.asked[n]; writeJson(trustFile(dir), tr); });
   const tail = 'They run only when Claude runs the graph; asked again if its commands, gates or human steps change.';
@@ -1347,4 +1536,4 @@ function onPrompt(dir, prompt, sid) {
   });
 }
 
-module.exports = { check, start, next, takeover, done, fail, rerun, stop, status, statusAll, current, currentAll, gate, gateShell, onSubagentStart, onAgentResult, onCommand, onPrompt, NAME, load };
+module.exports = { check, start, next, takeover, done, fail, rerun, stop, status, statusAll, current, currentAll, gate, app, gateShell, onSubagentStart, onAgentResult, onCommand, onPrompt, NAME, load };
