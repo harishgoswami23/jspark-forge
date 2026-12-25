@@ -396,3 +396,18 @@ test('a finding title with markup never reaches the page as markup (the page sho
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   assert.doesNotMatch(html, /<script|ATTACK-INPUT|PROOF-TEXT/i);
 });
+
+// A list that is there but cannot be read: the count would be short, so the board says which one.
+test('findings: a merged list that cannot be read is named under the count', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']]);
+  const filed = FX.expertFile('security', 'plan', [FX.finding('security', 'plan', 1)]);
+  putList(dir, 'plan-security', filed);
+  putList(dir, 'plan', FX.leadFile('plan', [filed]));
+  assert.doesNotMatch(panel(page(dir), 'Findings'), /could not be read/);
+  fs.writeFileSync(path.join(dir, '.jspark-forge', 'make', 'todo', 'findings', 'code.json'), '{ not json <b>');
+  const findings = panel(page(dir), 'Findings');
+  assert.match(findings, /The list of the code stage could not be read: the count may be short/);
+  assert.deepEqual(tableRow(findings, 'High'), ['1', '0', '0']);
+  assert.doesNotMatch(findings, /not json/);
+});

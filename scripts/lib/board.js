@@ -138,17 +138,21 @@ function teamRows(m, records) {
 function findingsOf(dir, name) {
   if (!NAME.test(String(name))) return null;
   try {
-    const count = findings.tally(dir, name);
+    const read = findings.read(dir, name);
+    // Stage names only (plan, code, live): a list that is there but cannot be read.
+    const broken = (read.broken || []).filter(b => ['plan', 'code', 'live'].includes(b));
+    const none = { open: 0, fixed: 0, notVerified: 0 };
+    const count = findings.tally(dir, name) || (broken.length && { total: 0, high: none, medium: none, low: none });
     if (!count) return null;
     // tally counts from the open list only when that list passes its check: it did when both counts are the same.
-    const last = findings.read(dir, name).open;
+    const last = read.open;
     const said = last && Array.isArray(last.findings) ? last.findings : null;
     const same = (s, state, n) => said.filter(f => f && f.severity === s && f.state === state).length === n;
     const checkedAgain = !!said && findings.SEVERITIES.every(s =>
       same(s, 'open', count[s].open) && same(s, 'fixed', count[s].fixed) && same(s, 'not verified', count[s].notVerified));
     // Counts only: the other lists tally carries are text from the files.
     const counts = Object.fromEntries(findings.SEVERITIES.map(s => [s, count[s]]));
-    return { ...counts, total: count.total, checkedAgain };
+    return { ...counts, total: count.total, checkedAgain, broken };
   } catch { return null; }
 }
 
@@ -290,7 +294,8 @@ function findingsHtml(f) {
   const rows = findings.SEVERITIES.map(s => tr(s.charAt(0).toUpperCase() + s.slice(1),
     [f[s].open, f[s].fixed, f[s].notVerified].map(esc)));
   return panel('Findings', table('count', ['Severity', 'Open', 'Fixed', 'Not verified'], rows) +
-    (f.checkedAgain ? '' : '<p>Not checked again yet: every finding counts as open</p>'));
+    (f.checkedAgain ? '' : '<p>Not checked again yet: every finding counts as open</p>') +
+    (f.broken || []).map(b => `<p>The list of the ${esc({ plan: 'plan', code: 'code', live: 'in use' }[b])} stage could not be read: the count may be short</p>`).join(''));
 }
 
 function makeHtml(m) {

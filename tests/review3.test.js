@@ -100,7 +100,7 @@ test('5: a project\'s own agents folder is not linted by default; the plugin\'s 
   fs.writeFileSync(path.join(dir, 'agents', 'mine.md'), '---\nname: mine\ndescription: my helper\nmodel: inherit\n---\nbody\n');
   assert.deepEqual(lint.defaultPaths(dir), []);
   const own = lint.defaultPaths(path.join(__dirname, '..')).filter(f => path.basename(path.dirname(f)) === 'agents');
-  assert.equal(own.length, 4);
+  assert.equal(own.length, 14); // the four, and the ten of the expert team
 });
 
 // ---- 9: an older project with briefs but no graphs folder learns the briefs lines ----
