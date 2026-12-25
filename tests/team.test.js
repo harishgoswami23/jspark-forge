@@ -189,3 +189,29 @@ test('the leads and the last check: the files they work from', () => {
   const bare = build(NO_URL, 'lean')['demo-verify.md'];
   assert.ok(bare.includes(file('code')) && !bare.includes(file('live')) && !bare.includes('http://'));
 });
+
+test('every expert brief carries the scope rule in Done; the leads, and the last check, what to do with the rest', () => {
+  const all = { ...T.planBriefs('demo', 'full'), ...build(WEB) };
+  const part = (text, from, to) => flat(text.slice(text.indexOf(`\n${from}:`), text.indexOf(`\n${to}:`)));
+  for (const [n, text] of Object.entries(all)) {
+    const id = n.slice('demo-'.length, -3);
+    if (id === 'plan-revise' || id === 'verify' || id.endsWith('-lead')) continue;
+    const done = part(text, 'Done', 'Setup');
+    for (const p of ['Scope: this run\'s idea, spec.md and plan.md, and what was built from them.',
+      'A finding is a defect, a risk or a gap in that.', 'Something the idea did not ask for is not a finding',
+      '"out_of_scope"', 'one line each', 'A real bug or security weakness in what was built is in scope also when no requirement names it.',
+      'Report everything in this one pass: there is no later round.']) assert.ok(done.includes(p), `${n}: ${p}`);
+  }
+  for (const stage of ['plan', 'code', 'live']) {
+    const done = part(all[`demo-${stage}-lead.md`], 'Done', 'Setup');
+    for (const p of ['Move a finding outside that scope to "out_of_scope"', 'begins with its id and a colon', 'a high finding stays in the list',
+      'A finding without proof never rises above low', 'Two findings about the same place and failure become one']) {
+      assert.ok(done.includes(p), `${stage}: ${p}`);
+    }
+    assert.ok(all[`demo-${stage}-lead.md`].includes(`${at}/spec.md`), stage);
+  }
+  const v = part(all['demo-verify.md'], 'Done', 'Setup');
+  for (const p of ['Decide only on findings already on the merged lists; add none.', '"out_of_scope"', 'starts "seen late:"']) {
+    assert.ok(v.includes(p), p);
+  }
+});

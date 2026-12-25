@@ -248,8 +248,8 @@ function briefs(name, idea, { tracks, mode = 'full' } = {}) {
     ['Goal', goal],
     ['CAN change', source],
     ['CANNOT change', records],
-    ['Done', `every finding is fixed, or your report says for which id why not; the tests pass; the fixes are committed; ${gives} is the last commit (the current one when there was nothing to fix)`],
-    ['Setup', setup],
+    ['Done', `every finding is fixed, or your report says for which id why not; the tests pass; the fixes are committed; ${gives} is the last commit (the current one when there was nothing to fix). Fix only what the list names, with the smallest change that removes each failure; add no feature`],
+    ['Setup', `${setup}. You may read .jspark-forge/make/${name}/spec.md and plan.md to understand a finding`],
     ['Stop', 'after one pass over the findings'],
     ['Outputs', gives],
   ]);

@@ -314,3 +314,12 @@ test('extended patterns end a prefix too, so tracks they can share are not let t
   assert.doesNotMatch(errors(overlap('packages/@a/**', 'packages/@b/**')), /same time/);
   assert.doesNotMatch(errors(overlap('c++/core/**', 'c++/ui/**')), /same time/);
 });
+
+// Owner 2026-12-25: bug finding stays within the scope, so a fix never grows the product.
+test('the fix briefs of the team: only what the list names, the smallest change, no feature', () => {
+  const b = P.briefs('demo', 'a tiny notes app', { tracks: EXAMPLE });
+  for (const f of ['demo-fix-review.md', 'demo-fix-live.md']) {
+    assert.match(b[f], /Fix only what the list names, with the smallest change that removes each failure; add no feature/, f);
+    assert.match(b[f], /You may read \.jspark-forge\/make\/demo\/spec\.md and plan\.md to understand a finding/, f);
+  }
+});

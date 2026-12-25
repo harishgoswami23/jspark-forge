@@ -12,12 +12,17 @@ const SEVERITIES = ['high', 'medium', 'low'];
 const STATES = ['open', 'fixed', 'not verified'];
 const MAX_BYTES = 200 * 1024;
 const MAX_FINDINGS = 60;
+const MAX_SCOPE_LINES = 30;
+const MAX_SCOPE_LINE = 300;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isText = v => typeof v === 'string' && v.trim() !== '';
 const show = v => (typeof v === 'string' ? v : String(JSON.stringify(v)));
 const rank = s => SEVERITIES.length - SEVERITIES.indexOf(s); // high 3, medium 2, low 1
 const idOf = (f, i) => (isText(f.id) ? f.id : `number ${i + 1}`);
+const isLine = v => isText(v) && v.length <= MAX_SCOPE_LINE && !/[\x00-\x1f\u2028\u2029]/.test(v);
+// What the idea did not ask for: listed beside the findings, never counted as one.
+const scopeOf = o => (o && Array.isArray(o.out_of_scope) ? o.out_of_scope.filter(isLine) : []);
 
 // text -> { o } when it is an object with every key, the named ones lists; else { problem }.
 function open(text, keys, lists) {
@@ -38,6 +43,10 @@ function header(o, expert, stage) {
     out.push(`"expert" is "${show(o.expert)}" and "stage" is "${show(o.stage)}", but this file is for ${expert} at the ${stage} stage.`);
   }
   if (!isText(o.verdict) || /[\r\n]/.test(o.verdict)) out.push('"verdict" must be one line of words.');
+  const scope = o.out_of_scope;
+  if (scope !== undefined && !(Array.isArray(scope) && scope.length <= MAX_SCOPE_LINES && scope.every(isLine))) {
+    out.push(`"out_of_scope" must be a list of at most ${MAX_SCOPE_LINES} lines, each one line of at most ${MAX_SCOPE_LINE} characters.`);
+  }
   return out;
 }
 
@@ -94,13 +103,13 @@ function checkLead(text, { stage, experts, codeIds = [] }) {
   if (problem) return [problem];
   const out = header(o, 'lead', stage);
 
-  const filed = new Map(); // an expert's finding id -> { expert, severity }
+  const filed = new Map(); // an expert's finding id -> { expert, severity, proven }
   for (const [expert, file] of Object.entries(experts)) {
     if (!isObj(file) || !Array.isArray(file.findings)) {
       out.push(`the findings of ${expert} are missing or not valid, so the list cannot be merged.`);
       continue;
     }
-    for (const f of file.findings) if (isObj(f) && isText(f.id)) filed.set(f.id, { expert, severity: f.severity });
+    for (const f of file.findings) if (isObj(f) && isText(f.id)) filed.set(f.id, { expert, severity: f.severity, proven: f.severity === 'high' && isText(f.proof) });
   }
 
   const wanted = `${STAGE_LETTER[stage]}-`;
@@ -130,8 +139,17 @@ function checkLead(text, { stage, experts, codeIds = [] }) {
       out.push(`${name} is ${f.severity} but its source ${top.id} is ${top.severity}: keep the higher one, or say why in "why_lower".`);
     }
   });
-  for (const [id, { expert }] of filed) {
-    if (!traced.has(id)) out.push(`finding ${id} of ${expert} is in no merged finding: name it in "sources", so every finding can be traced.`);
+  // A finding moved out of scope is a line that starts with its id and a colon. A high proven one is never moved.
+  const moved = new Set(scopeOf(o).map(line => (line.match(/^([A-Za-z0-9-]+):/) || [])[1]).filter(Boolean));
+  for (const id of moved) {
+    if (traced.has(id) || ids.has(id)) out.push(`${id} is in a merged finding and in "out_of_scope": keep it in one of the two.`);
+  }
+  for (const [id, { expert, proven }] of filed) {
+    if (traced.has(id)) continue;
+    if (!moved.has(id)) out.push(`finding ${id} of ${expert} is in no merged finding: name it in "sources", so every finding can be traced.`);
+    else if (proven) {
+      out.push(`finding ${id} of ${expert} is high and proven, so it cannot be out of scope: put it in a merged finding and name it in "sources".`);
+    }
   }
 
   o.contradictions.forEach((c, i) => {
@@ -167,7 +185,11 @@ function checkOpen(text, { merged }) {
     const f = isObj(raw) ? raw : {};
     const id = idOf(f, i);
     const m = known.get(id);
-    if (!m) { out.push(`"${id}" is in no merged list.`); return; }
+    if (!m) {
+      out.push(`${id} is not on a merged list: the last check adds no new finding; put it under "out_of_scope" as one line `
+        + 'starting "seen late:".');
+      return;
+    }
     if (seen.has(id)) out.push(`finding ${id} is listed twice.`);
     seen.add(id);
     if (!STATES.includes(f.state)) out.push(`finding ${id}: "state" must be open, fixed or not verified.`);
@@ -196,6 +218,12 @@ function load(dir, name, base) {
   } catch { return null; }
 }
 
+// Every finding of the merged lists there are, each with the stage of its list.
+const mergedOf = lists => Object.entries(lists).flatMap(([stage, list]) => findingsIn(list).map(f => ({ ...f, stage })));
+
+const textOf = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+
+// broken: the stages whose merged list is there but cannot be read or does not pass its check.
 function read(dir, name) {
   let bases = [];
   try { bases = fs.readdirSync(folder(dir, name)); } catch { /* no findings yet */ }
@@ -205,19 +233,37 @@ function read(dir, name) {
     const m = b.match(form);
     if (m) experts[m[1]] = load(dir, name, m[1]);
   }
-  const lists = Object.fromEntries(Object.keys(STAGE_LETTER).map(s => [s, load(dir, name, s)]));
-  return { experts, lists, open: load(dir, name, 'open') };
+  const stages = Object.keys(STAGE_LETTER);
+  const lists = Object.fromEntries(stages.map(s => [s, load(dir, name, s)]));
+  const codeIds = findingsIn(lists.code).map(f => f.id);
+  const broken = stages.filter(stage => {
+    const text = textOf(file(dir, name, stage));
+    if (text === null) return false;
+    const filed = Object.fromEntries(Object.entries(experts).filter(([base]) => base.startsWith(`${stage}-`))
+      .map(([base, o]) => [base.slice(stage.length + 1), o]));
+    return checkLead(text, { stage, experts: filed, codeIds }).length > 0;
+  });
+  const last = load(dir, name, 'open');
+  // Each out_of_scope line with who wrote it and when: the experts, then the lead, stage by stage.
+  const from = (expert, stage, o) => scopeOf(o).map(line => ({ expert, stage, line }));
+  const out_of_scope = stages.flatMap(stage => [
+    ...Object.keys(LETTERS).flatMap(e => from(e, stage, experts[`${stage}-${e}`])),
+    ...from('lead', stage, lists[stage]),
+  ]).concat(from('lead', 'verify', last));
+  return { experts, lists, open: last, broken, out_of_scope };
 }
 
 const findingsIn = list => (list && Array.isArray(list.findings) ? list.findings.filter(isObj) : []);
 
+// The open list is counted from only when it passes its check; else everything on the merged lists is still open.
 function tally(dir, name) {
-  const { lists, open: last } = read(dir, name);
-  const found = Object.values(lists).filter(Boolean);
-  if (!found.length) return null;
-  const counted = last && Array.isArray(last.findings)
+  const { lists, open: last, out_of_scope } = read(dir, name);
+  if (!Object.values(lists).some(Boolean)) return null;
+  const merged = mergedOf(lists);
+  const text = textOf(file(dir, name, 'open'));
+  const counted = text !== null && !checkOpen(text, { merged }).length
     ? findingsIn(last)
-    : found.flatMap(findingsIn).map(f => ({ severity: f.severity, state: f.verified === false ? 'not verified' : 'open' }));
+    : merged.map(f => ({ severity: f.severity, state: f.verified === false ? 'not verified' : 'open' }));
   const out = Object.fromEntries(SEVERITIES.map(s => [s, { open: 0, fixed: 0, notVerified: 0 }]));
   out.total = 0;
   for (const f of counted) {
@@ -225,7 +271,8 @@ function tally(dir, name) {
     out[f.severity][f.state === 'not verified' ? 'notVerified' : f.state]++;
     out.total++;
   }
+  out.out_of_scope = out_of_scope;
   return out;
 }
 
-module.exports = { LETTERS, STAGE_LETTER, SEVERITIES, STATES, checkExpert, checkLead, checkOpen, file, read, tally };
+module.exports = { LETTERS, STAGE_LETTER, SEVERITIES, STATES, checkExpert, checkLead, checkOpen, file, mergedOf, read, tally };

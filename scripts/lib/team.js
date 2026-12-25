@@ -125,6 +125,14 @@ const REVIEWER_FORMAT = [
   'fails. medium: wrong in an edge case, or costly to change later. low: polish.',
 ];
 
+// The scope rule (the owner's): a run judges what it was asked to build, in one pass, so that it ends.
+const SCOPE = [
+  'Scope: this run\'s idea, spec.md and plan.md, and what was built from them. A finding is a defect, a risk or a gap in',
+  'that. Something the idea did not ask for is not a finding: it goes to "out_of_scope", a list in the same JSON block,',
+  'one line each (at most 30, each at most 300 characters). A real bug or security weakness in what was built is in scope',
+  'also when no requirement names it. Report everything in this one pass: there is no later round.',
+];
+
 // Where the running app is, and the one rule about it.
 const running = url => `The app is running at ${url}, started by JSPARK Forge. Work only against that address: never send a request to another host or port.`;
 
@@ -157,7 +165,7 @@ const GOALS = {
 const expertBrief = (name, stage, expert, stages, url) => judged({
   name, expert, stage, base: stepId(stage, expert), output: field(stage, expert),
   goal: GOALS[stage](expert),
-  more: expert === 'reviewer' ? REVIEWER_FORMAT : [],
+  more: SCOPE.concat(expert === 'reviewer' ? REVIEWER_FORMAT : []),
   setup: expertSetup(name, stage, expert, stages, url),
 });
 
@@ -169,8 +177,13 @@ function leadBrief(name, stage, experts) {
     more: [
       `Merged ids are ${LETTERS[stage]}-1, ${LETTERS[stage]}-2 and so on. Every expert finding is named in a finding's "sources";`,
       'contradictions are settled and written down; "order" says what to fix first.',
+      'Scope: this run\'s idea, spec.md and plan.md, and what was built from them. Move a finding outside that scope to',
+      '"out_of_scope", a list of one line each that begins with its id and a colon, as in "DOC-C2: why" (at most 30, each',
+      'at most 300 characters); a high finding stays in the list. A finding without proof never rises above low (say why',
+      'in "why_lower"). Two findings about the same place and failure become one, with both ids in its "sources".',
     ].concat(live ? ['"still_open" names the ids of the code findings that you found not fixed.'] : []),
-    setup: ['read the expert files of this stage:', ...listed(name, stage, experts)]
+    setup: [`read ${dirOf(name)}/spec.md and ${dirOf(name)}/plan.md, which set the scope.`,
+      'read the expert files of this stage:', ...listed(name, stage, experts)]
       .concat(live ? ['and the merged list of the code stage, to see which of its findings are still not fixed:', findingsPath(name, 'code')] : []),
   });
 }
@@ -216,6 +229,8 @@ function buildBriefs(name, team, { url } = {}) {
     more: [
       'It holds one entry per finding of every merged list, with its id and severity unchanged, "state" (fixed, open or',
       'not verified) and "proof" (how you checked it now; run its proof again). A finding is fixed only with proof.',
+      'Decide only on findings already on the merged lists; add none. Something new is one line under "out_of_scope" (a list',
+      'in the same JSON block) that starts "seen late:".',
     ],
     setup: ['read the merged lists:', ...merged.map(s => findingsPath(name, s)),
       `and ${at}/plan-revise.md, then the code.`].concat(url ? [running(url)] : []),

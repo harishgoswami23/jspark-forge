@@ -27,6 +27,7 @@ const check = (dir, stage, expert, mode) => M.checkFindings(dir, 'demo', stage, 
 // The record's form of the markup rule in make.js: unsafe text becomes a code span.
 const md = v => (/[`@<\[\]!#&]|:\/\/|www\./i.test(v) ? `\`${String(v).replace(/`/g, "'")}\`` : String(v));
 const UNREADABLE = 'The list of open findings could not be read (.jspark-forge/make/demo/findings/open.json).';
+const NO_COUNTS = 'the list of open findings could not be read, so there are no counts of fixed and open';
 const noDash = text => assert.doesNotMatch(text, /[\u2013\u2014]/);
 
 // A lean run that ended: security and the reviewer on the code, security live.
@@ -157,6 +158,7 @@ test('closing: a finding that is not verified is listed apart and does not count
   assert.ok(c.sections.includes('Open findings: none'));
   assert.ok(c.sections.includes(`Not verified:\n- ${line}`));
   assert.ok(c.sections.includes('Findings: 1 in all: 0 fixed, 0 open, 1 not verified'));
+  assert.ok(!c.sections.some(s => s.startsWith('Suggestions')));
 });
 
 test('closing: no open list, or one that does not pass the check -> done with open findings and the line that says so', () => {
@@ -171,13 +173,15 @@ test('closing: no open list, or one that does not pass the check -> done with op
   const none = unreadable(project(APP));
   assert.equal(none.findings, null);
   assert.ok(none.sections.includes('Findings by expert: none filed'));
-  assert.ok(none.sections.includes('Findings: none'));
+  assert.ok(none.sections.includes(`Findings: ${NO_COUNTS}`));
 
   const { dir, lists } = ended(['low'], () => 'fixed');
   const bad = X.openFile(lists);
   delete bad.findings[0].proof;
   save(dir, 'open', bad);
-  unreadable(dir);
+  const c = unreadable(dir);
+  assert.ok(c.sections.includes(`Findings: 1 in all; ${NO_COUNTS}`));
+  assert.doesNotMatch(c.sections.join('\n'), /\d+ fixed|\d+ open/);
 });
 
 test('closing: the summary blocks name who worked, who did not and why, the counts, and the contradiction', () => {
@@ -187,7 +191,7 @@ test('closing: the summary blocks name who worked, who did not and why, the coun
   const lists = {
     plan: X.leadFile('plan', [plan]),
     code: X.leadFile('code', [code], {
-      contradictions: [{ between: ['SEC-C2', 'PERF-C1'], about: 'a cache', settled: 'security wins: the check stays' }] }),
+      contradictions: [{ between: ['SEC-C1', 'C-1'], about: 'a cache', settled: 'security wins: the check stays' }] }),
   };
   save(dir, 'plan-security', plan);
   save(dir, 'code-security', code);
@@ -202,10 +206,10 @@ test('closing: the summary blocks name who worked, who did not and why, the coun
   assert.deepEqual(c.sections, [
     'Team (lean):\n- security: plan, code, in use\n- reviewer: code\nDid not work:\n- writer (code): switched off by --team lean\n'
       + '- ux (in use): `see <b>`\n- qa: no browser cases, there is no app.url',
-    'Findings by expert:\n- security: 0 high, 1 medium, 0 low\n- security: 1 high, 0 medium, 0 low',
+    'Findings by expert:\n- security (plan, code): 1 high, 1 medium, 0 low',
     'Findings: 2 in all: 1 fixed, 1 open, 0 not verified',
     'Open findings:\n- [medium] P-1 A user reads another user\'s note (src/api/notes.js)',
-    'Contradictions the lead settled:\n- SEC-C2 and PERF-C1: security wins: the check stays',
+    'Contradictions the lead settled:\n- SEC-C1 and C-1: security wins: the check stays',
   ]);
   noDash(c.sections.join('\n'));
 });
@@ -224,4 +228,35 @@ test('closing: no proof ever reaches the summary, and a title with markup is a c
   assert.doesNotMatch(all, /DROP TABLE/);
   assert.ok(c.sections.includes('Open findings:\n- [high] C-1 `<img src=x> @name` (`http://x.test/a`)'));
   assert.deepEqual(c.openFindings, ['[high] C-1 <img src=x> @name (http://x.test/a)']);
+});
+
+test('closing: the suggestions outside the scope come last, each with who and when', () => {
+  const dir = project(APP);
+  const sec = X.expertFile('security', 'code', [X.finding('security', 'code', 1)], { out_of_scope: ['rate limits', 'see <b>'] });
+  const lists = { code: X.leadFile('code', [sec], { out_of_scope: ['dark mode'],
+    contradictions: [{ between: ['SEC-C1', 'C-1'], about: 'x', settled: 'kept' }] }) };
+  save(dir, 'code-security', sec);
+  save(dir, 'code', lists.code);
+  save(dir, 'open', { ...X.openFile(lists), out_of_scope: ['seen late: a typo'] });
+  const c = closing(dir);
+  assert.equal(c.state, 'done');
+  assert.ok(c.sections.at(-2).startsWith('Contradictions'));
+  assert.equal(c.sections.at(-1), 'Suggestions outside the scope (not worked on):\n- security (code): rate limits\n'
+    + '- security (code): `see <b>`\n- lead (code): dark mode\n- lead (last check): seen late: a typo');
+});
+
+test('closing and verify: a merged list that is there but cannot be read is named, and the run has open findings', () => {
+  for (const broken of ['{ half', { expert: 'lead', stage: 'plan' }]) {
+    const { dir } = ended(['low'], () => 'fixed');
+    save(dir, 'plan', broken);
+    const line = 'The merged list of the plan stage could not be read (.jspark-forge/make/demo/findings/plan.json).';
+    const c = closing(dir);
+    assert.equal(c.state, 'done with open findings');
+    assert.deepEqual(c.openFindings, [line]);
+    assert.ok(c.sections.includes(`Open findings:\n- ${line}`));
+    const r = check(dir, 'verify', 'lead');
+    assert.equal(r.code, 1);
+    assert.match(r.text, /^Refused: \.jspark-forge\/make\/demo\/findings\/open\.json\n- \.jspark-forge\/make\/demo\/findings\/plan\.json is there but cannot be read/);
+    noDash(r.text);
+  }
 });

@@ -172,7 +172,7 @@ test('open list: the fixture is valid; a missing id, an unknown id, fixed withou
   assert.deepEqual(open(X.openFile(lists(), f => (f.id === 'C-1' ? 'open' : 'not verified'))), []);
   const change = fn => { const o = openList(); fn(o.findings); return open(o); };
   assert.deepEqual(change(f => f.pop()), ['finding C-2 of the code list is missing: every merged finding gets a state.']);
-  assert.deepEqual(change(f => f.push({ id: 'C-9', severity: 'low', state: 'open' })), ['"C-9" is in no merged list.']);
+  assert.deepEqual(change(f => f.push({ id: 'C-9', severity: 'low', state: 'open' })), ['C-9 is not on a merged list: the last check adds no new finding; put it under "out_of_scope" as one line starting "seen late:".']);
   assert.deepEqual(change(f => f.push({ ...f[0] })), ['finding C-1 is listed twice.']);
   assert.deepEqual(change(f => { f[0].state = 'done'; }), ['finding C-1: "state" must be open, fixed or not verified.']);
   assert.deepEqual(change(f => { f[0].proof = ' '; }),
@@ -212,15 +212,15 @@ test('tally: null without lists; all open before the open list; by state after i
   Object.assign(code.findings[1], { verified: false, proof: '' });
   const zero = { open: 0, fixed: 0, notVerified: 0 };
   const dir = project({ code });
-  assert.deepEqual(F.tally(dir, 'demo'), { high: { ...zero, open: 1 }, medium: { ...zero, notVerified: 1 }, low: zero, total: 2 });
+  assert.deepEqual(F.tally(dir, 'demo'), { high: { ...zero, open: 1 }, medium: { ...zero, notVerified: 1 }, low: zero, total: 2, out_of_scope: [] });
   fs.writeFileSync(F.file(dir, 'demo', 'open'), '{ half');
   assert.equal(F.tally(dir, 'demo').high.open, 1);
   fs.writeFileSync(F.file(dir, 'demo', 'open'), JSON.stringify(X.openFile({ code }, f => (f.id === 'C-1' ? 'fixed' : 'open'))));
-  assert.deepEqual(F.tally(dir, 'demo'), { high: { ...zero, fixed: 1 }, medium: { ...zero, open: 1 }, low: zero, total: 2 });
+  assert.deepEqual(F.tally(dir, 'demo'), { high: { ...zero, fixed: 1 }, medium: { ...zero, open: 1 }, low: zero, total: 2, out_of_scope: [] });
 });
 
 test('read never throws on a missing folder or a broken file', () => {
-  const none = { experts: {}, lists: { plan: null, code: null, live: null }, open: null };
+  const none = { experts: {}, lists: { plan: null, code: null, live: null }, open: null, broken: [], out_of_scope: [] };
   assert.deepEqual(F.read(project(), 'demo'), none);
   assert.deepEqual(F.read(path.join(os.tmpdir(), 'jf-no-such-folder'), 'demo'), none);
   const got = F.read(project({ 'code-security': sec(), 'live-qa': '{ half', code: merged(), plan: '3', open: 'x', notes: '{}' }), 'demo');
@@ -237,4 +237,79 @@ test('no dash characters and never "Forge" alone in what is written here', () =>
     assert.doesNotMatch(t, /[\u2013\u2014]/);
     assert.doesNotMatch(t, /(?<!JSPARK )Forge\b(?!Dir)/);
   }
+});
+
+// --- out of scope, and lists that cannot be read ---
+const BAD_SCOPE = '"out_of_scope" must be a list of at most 30 lines, each one line of at most 300 characters.';
+
+test('out_of_scope: optional in all three files; anything but up to 30 short lines is a problem', () => {
+  const full = Array.from({ length: 30 }, () => 'x'.repeat(300));
+  const bad3 = ['a line', [1], [''], ['two\nlines'], ['a\u2028b'], ['x'.repeat(301)], [...full, 'one more'], null];
+  const checks = [
+    o => F.checkExpert(JSON.stringify({ ...one(), ...o }), CODE_SEC),
+    o => lead({ ...merged(), ...o }),
+    o => open({ ...openList(), ...o }),
+  ];
+  for (const check of checks) {
+    assert.deepEqual(check({ out_of_scope: full }), []);
+    assert.deepEqual(check({ out_of_scope: [] }), []);
+    for (const out_of_scope of bad3) assert.deepEqual(check({ out_of_scope }), [BAD_SCOPE], JSON.stringify(out_of_scope));
+  }
+});
+
+test('lead: an expert finding moved out of scope is accounted for by a line that starts with its id and a colon', () => {
+  const moved = merged(); moved.findings.pop(); moved.order.pop();
+  assert.deepEqual(lead({ ...moved, out_of_scope: ['PERF-C1: nobody asked for a cache', 'DOC-C9: not filed, only listed'] }), []);
+  for (const line of ['PERF-C11: another one', 'PERF-C1 has no colon', 'a cache, see PERF-C1: not first']) {
+    has(lead({ ...moved, out_of_scope: [line] }), /finding PERF-C1 of performance is in no merged finding/);
+  }
+});
+
+test('lead: an id in a merged finding and in out_of_scope is refused; a high proven finding is never out of scope', () => {
+  for (const id of ['PERF-C1', 'C-2']) {
+    assert.deepEqual(lead({ ...merged(), out_of_scope: [`${id}: nobody asked`] }),
+      [`${id} is in a merged finding and in "out_of_scope": keep it in one of the two.`]);
+  }
+  const high = merged(); high.findings.shift(); high.order.shift();
+  assert.deepEqual(lead({ ...high, out_of_scope: ['SEC-C1: not asked for'] }),
+    ['finding SEC-C1 of security is high and proven, so it cannot be out of scope: put it in a merged finding and name it in "sources".']);
+});
+
+test('out_of_scope is an accepted key of all three shapes', () => {
+  const out_of_scope = ['a suggestion'];
+  ok({ ...one(), out_of_scope });
+  assert.deepEqual(lead({ ...merged(), out_of_scope }), []);
+  assert.deepEqual(open({ ...openList(), out_of_scope }), []);
+});
+
+test('read and tally give the out_of_scope lines of every stage, each with its expert; they are not findings', () => {
+  const code = { ...merged(), out_of_scope: ['dark mode'] };
+  const dir = project({
+    'code-security': { ...sec(), out_of_scope: ['rate limits'] }, 'code-performance': perf(),
+    'plan-product': X.expertFile('product', 'plan', [], { out_of_scope: ['an export'] }),
+    code, open: { ...X.openFile({ code }), out_of_scope: ['seen late: a typo'] },
+  });
+  const lines = [
+    { expert: 'product', stage: 'plan', line: 'an export' }, { expert: 'security', stage: 'code', line: 'rate limits' },
+    { expert: 'lead', stage: 'code', line: 'dark mode' }, { expert: 'lead', stage: 'verify', line: 'seen late: a typo' },
+  ];
+  assert.deepEqual(F.read(dir, 'demo').out_of_scope, lines);
+  assert.deepEqual(F.tally(dir, 'demo').out_of_scope, lines);
+  assert.equal(F.tally(dir, 'demo').total, 2);
+});
+
+test('read marks a merged list that is there but cannot be read; a missing one is not marked', () => {
+  const good = { 'code-security': sec(), 'code-performance': perf(), code: merged() };
+  assert.deepEqual(F.read(project(good), 'demo').broken, []);
+  assert.deepEqual(F.read(project({ ...good, code: '{ half' }), 'demo').broken, ['code']);
+  assert.deepEqual(F.read(project({ ...good, code: { ...merged(), order: [] } }), 'demo').broken, ['code']);
+  assert.deepEqual(F.read(project({ ...good, plan: '3' }), 'demo').broken, ['plan']);
+});
+
+test('tally: an open list that does not pass its check is not counted from', () => {
+  const code = merged();
+  const bad4 = X.openFile({ code });
+  delete bad4.findings[0].proof;
+  const t = F.tally(project({ 'code-security': sec(), 'code-performance': perf(), code, open: bad4 }), 'demo');
+  assert.deepEqual([t.high.open, t.high.fixed, t.medium.fixed], [1, 0, 0]);
 });

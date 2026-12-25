@@ -8,6 +8,9 @@ const team = require('./team');
 const findings = require('./findings');
 
 const STAGE_NAMES = Object.keys(team.STAGES);
+// The words for a stage beside an expert's name; verify is the last check.
+const SCOPE_WORD = { ...team.WORD, verify: 'last check' };
+const FILED_WORD = { ...team.WORD, live: 'running app' };
 
 const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -23,15 +26,16 @@ function teamOf(dir, name, mode) {
   return team.resolve(tracks, mode);
 }
 
-// Every finding of the merged lists there are, each with the stage of its list.
-const mergedOf = lists => Object.entries(lists).flatMap(([stage, list]) => findingsIn(list).map(f => ({ ...f, stage })));
-
 // The problems of one findings file, and the line to say when there are none.
 function judge(dir, name, stage, expert, text, onRun) {
-  const { experts, lists } = findings.read(dir, name);
+  const { experts, lists, broken } = findings.read(dir, name);
   const valid = () => JSON.parse(text.replace(/^\uFEFF/, ''));
   if (stage === 'verify') {
-    const problems = findings.checkOpen(text, { merged: mergedOf(lists) });
+    const problems = [
+      ...broken.map(s => `${team.findingsPath(name, s)} is there but cannot be read, so its findings cannot be checked: `
+        + 'it has to be a valid merged list.'),
+      ...findings.checkOpen(text, { merged: findings.mergedOf(lists) }),
+    ];
     return { problems, ok: () => {
       const all = valid().findings;
       const n = state => all.filter(f => f.state === state).length;
@@ -81,12 +85,12 @@ function checkFindings(dir, name, stage, expert, { mode } = {}) {
 const block = (title, lines, none) => (lines.length ? `${title}:\n${lines.map(x => `- ${x}`).join('\n')}` : `${title}: ${none}`);
 
 function closing(dir, name, rec, { md }) {
-  const { experts, lists, open } = findings.read(dir, name);
-  const merged = mergedOf(lists);
+  const { experts, lists, open, broken, out_of_scope } = findings.read(dir, name);
+  const merged = findings.mergedOf(lists);
   const text = readText(findings.file(dir, name, 'open'));
   const readable = text !== null && !findings.checkOpen(text, { merged }).length;
   const all = readable ? findingsIn(open) : [];
-  const state = !readable || all.some(f => f.severity === 'high' && f.state === 'open') ? 'done with open findings' : 'done';
+  const state = !readable || broken.length || all.some(f => f.severity === 'high' && f.state === 'open') ? 'done with open findings' : 'done';
 
   // One finding in one line, without its proof. wrap: md for the summary.
   const line = (f, wrap) => {
@@ -96,6 +100,7 @@ function closing(dir, name, rec, { md }) {
   };
   const unread = `The list of open findings could not be read (${team.findingsPath(name, 'open')}).`;
   const left = all.filter(f => f.state !== 'fixed');
+  const unreadLists = broken.map(s => `The merged list of the ${team.WORD[s]} stage could not be read (${team.findingsPath(name, s)}).`);
 
   const who = rec.team || teamOf(dir, name, 'full');
   const worked = new Map();
@@ -105,13 +110,24 @@ function closing(dir, name, rec, { md }) {
   const didNot = [...(who.off || []).map(o => `${o.expert} (${team.WORD[o.stage]}): ${md(oneLine(o.why))}`),
     ...(who.notes || []).map(n => md(oneLine(n)))];
 
-  const filed = STAGE_NAMES.flatMap(stage => team.STAGES[stage]
-    .map(e => ({ e, file: experts[team.stepId(stage, e)] }))
-    .filter(x => x.file)
-    .map(x => `${x.e}: ${bySeverity(findingsIn(x.file))}`));
+  // One line per expert, over the stages it filed at.
+  const byExpert = new Map();
+  for (const stage of STAGE_NAMES) {
+    for (const e of team.STAGES[stage]) {
+      const file = experts[team.stepId(stage, e)];
+      if (!file) continue;
+      const x = byExpert.get(e) || { stages: [], list: [] };
+      byExpert.set(e, { stages: [...x.stages, FILED_WORD[stage]], list: [...x.list, ...findingsIn(file)] });
+    }
+  }
+  const filed = [...byExpert].map(([e, x]) => `${e} (${x.stages.join(', ')}): ${bySeverity(x.list)}`);
 
   const count = findings.tally(dir, name);
   const sum = key => findings.SEVERITIES.reduce((a, s) => a + count[s][key], 0);
+  const total = count ? count.total : 0;
+  const noCounts = 'the list of open findings could not be read, so there are no counts of fixed and open';
+  const counted = !readable ? (total ? `${total} in all; ${noCounts}` : noCounts)
+    : total ? `${total} in all: ${sum('fixed')} fixed, ${sum('open')} open, ${sum('notVerified')} not verified` : 'none';
   const contradictions = Object.values(lists).flatMap(l => (l && Array.isArray(l.contradictions) ? l.contradictions.filter(isObj) : []))
     .map(c => `${[c.between].flat().map(id => md(oneLine(id))).join(' and ')}: ${md(oneLine(c.settled))}`);
 
@@ -119,19 +135,21 @@ function closing(dir, name, rec, { md }) {
     `${block(`Team (${who.mode || 'full'})`, [...worked].map(([e, stages]) => `${e}: ${stages.join(', ')}`), 'nobody')}\n`
       + block('Did not work', didNot, 'nobody was left out'),
     block('Findings by expert', filed, 'none filed'),
-    count && count.total
-      ? `Findings: ${count.total} in all: ${sum('fixed')} fixed, ${sum('open')} open, ${sum('notVerified')} not verified`
-      : 'Findings: none',
-    block('Open findings', readable ? all.filter(f => f.state === 'open').map(f => line(f, md)) : [unread], 'none'),
+    `Findings: ${counted}`,
+    block('Open findings', [...unreadLists, ...(readable ? all.filter(f => f.state === 'open').map(f => line(f, md)) : [unread])], 'none'),
   ];
   const unproven = all.filter(f => f.state === 'not verified').map(f => line(f, md));
   if (unproven.length) sections.push(block('Not verified', unproven));
   if (contradictions.length) sections.push(block('Contradictions the lead settled', contradictions));
+  if (out_of_scope.length) {
+    sections.push(block('Suggestions outside the scope (not worked on)',
+      out_of_scope.map(x => `${x.expert} (${SCOPE_WORD[x.stage]}): ${md(oneLine(x.line))}`)));
+  }
 
   return {
     state,
     verdict: readable ? oneLine(open.verdict) : '',
-    openFindings: readable ? left.map(f => line(f, v => v)) : [unread],
+    openFindings: [...unreadLists, ...(readable ? left.map(f => line(f, v => v)) : [unread])],
     findings: count,
     sections,
   };
