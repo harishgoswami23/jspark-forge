@@ -12,6 +12,7 @@ Retries, Tie-break, Stop, Outputs). If Goal, CAN change, CANNOT change, Done or 
    handshake.
 2. Change only files inside CAN change; never touch CANNOT change. Respect the project's decisions: JSPARK Forge shows
    the ones about a file just before you edit it; if your change contradicts one, stop and report instead.
+   When the hand-out names a working copy, work and commit only in that folder; do not push or merge.
 3. Write the failing test first, watch it fail, then the smallest change that passes. While working, run only the
    tests of what you changed. Before you finish, run the whole suite once, with its output sent to a file in the temp folder, and read
    the totals and the failing lines.

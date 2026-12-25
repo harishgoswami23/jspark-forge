@@ -80,6 +80,40 @@ function display(project, p) {
   return shown.replace(/\\/g, '/');
 }
 
+// Working copies of a make run (make design, settled point 10): hooks treat a file in one as the same file of the
+// project. This runs in every hook: git and the disk are asked only for a path that looks like a working copy.
+const worktreesDir = project => path.join(repoForgeDir(project), 'worktrees');
+// A folder that is a working copy, or below one, of a JSPARK Forge project -> the project folder; else unchanged.
+function mainOf(p) {
+  const m = String(p).replace(/\\/g, '/').match(/^(.+?)\/\.jspark-forge\/worktrees\/[^/]+(\/|$)/i);
+  if (!m) return p;
+  const outer = String(p).slice(0, m[1].length);
+  return isDir(path.join(repoForgeDir(outer), 'state')) ? outer : p;
+}
+// The project's folder inside its repository ("app/"), '' at the top, with no git or outside a repository.
+const prefixes = new Map();
+function repoPrefix(project) {
+  let p = prefixes.get(project);
+  if (p === undefined) {
+    try {
+      p = require('child_process').execFileSync('git', ['--no-optional-locks', 'rev-parse', '--show-prefix'],
+        { cwd: project, encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch { p = ''; }
+    prefixes.set(project, p);
+  }
+  return p;
+}
+// A path below a working copy -> the same path in the main copy (a working copy holds the whole repository, so a
+// project in a subfolder is found below its prefix there); anything else unchanged.
+function mainPath(project, abs) {
+  const r = path.relative(worktreesDir(project), abs);
+  if (path.isAbsolute(r)) return abs;
+  const [x, ...rest] = r.split(path.sep);
+  if (x === '..' || !rest.length) return abs;
+  const up = repoPrefix(project).split('/').filter(Boolean).map(() => '..');
+  return path.join(project, ...up, ...rest);
+}
+
 module.exports = { NAME, claudeHome, normPath, guestId, guestsRoot, guestDir, guestMeta, repoForgeDir, hasRepoState, gitDirOf,
   ownMarker, markOwn, unmarkOwn, isOwn, isGuest, repoRoot,
-  forgeDir, isActive, display };
+  forgeDir, isActive, display, worktreesDir, mainOf, mainPath };

@@ -2,15 +2,24 @@
 // v0.4 build graph file (design-v0.4 section 2): `.jspark-forge/graphs/<name>.md`, one step per heading.
 // parse() reads it leniently; validate() lists every problem with its line before any run; order() gives a run order
 // that respects `after:` and the fields steps need from each other. Pure functions: no files, no processes.
-const KINDS = new Set(['agent', 'parallel', 'gate', 'human']);
+const KINDS = new Set(['agent', 'parallel', 'gate', 'human', 'app']);
 const HELPERS = new Set(['planner', 'reviewer', 'builder', 'checker']);
 const ID = /^[a-z][a-z0-9-]{0,39}$/;
 const FIELD = /^[a-z][a-z0-9_]{0,40}$/;
-const LIST_KEYS = new Set(['needs', 'gives', 'after', 'steps']);
+const LIST_KEYS = new Set(['needs', 'gives', 'after', 'steps', 'shots']);
 const MAX_RUN = 200;
 // A gate command is printed and matched exactly as written, so it must already be what cleaning would show: one line,
 // no tabs, double spaces or hidden characters, at most 200 characters (v0.4 code review M2).
 const cleanRun = r => require('./memory').clean(r, MAX_RUN) === r;
+// One simple command: what "run:", "retry:", "start:" and "install:" may hold.
+const isSimple = cmd => !!cmd && !/[;&|<>`]|\$\(/.test(cmd) && cleanRun(cmd);
+const SIMPLE = `one simple command (no ; && | > < \` or $( ), no tabs, double spaces or hidden characters, at most ${MAX_RUN} characters)`;
+// The only addresses an app step may wait on: this machine, with a port.
+const URL = /^http:\/\/(localhost|127\.0\.0\.1):(\d{1,5})(\/\S*)?$/;
+// A file named inside the project: relative, and never climbing out of it.
+const inProject = p => !!p && !/^([\\/]|[A-Za-z]:)/.test(p) && !p.split(/[\\/]/).includes('..');
+// The steps that only run when another step's check fails.
+const fixSteps = g => new Set(g.steps.map(s => s.on_fail).filter(Boolean));
 
 const list = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
 
@@ -23,7 +32,7 @@ function parse(text) {
     const title = line.match(/^#\s+Graph:\s*(\S.*?)\s*$/);
     if (title && !g.name) { g.name = title[1]; g.nameLine = n; return; }
     const head = line.match(/^##\s+(\S.*?)\s+\(([^)]*)\)\s*$/);
-    if (head) { cur = { id: head[1], kind: head[2].trim().toLowerCase(), line: n, needs: [], gives: [], after: [], steps: [], run: [], before: [], retries: [], fieldLines: {} }; g.steps.push(cur); return; }
+    if (head) { cur = { id: head[1], kind: head[2].trim().toLowerCase(), line: n, needs: [], gives: [], after: [], steps: [], shots: [], run: [], before: [], retries: [], fieldLines: {} }; g.steps.push(cur); return; }
     const f = line.match(/^-\s+([A-Za-z_]+):\s*(.*?)\s*$/);
     if (!f) return;
     const key = f[1].toLowerCase();
@@ -42,6 +51,7 @@ function parse(text) {
     if (key === 'retry') { cur.retries.push({ value: val, line: n }); return; } // v0.7: the command that runs only what failed
     if (LIST_KEYS.has(key)) { cur[key] = cur[key].concat(list(val)); return; }
     if (key === 'ahead') { cur.ahead = val.toLowerCase(); return; } // a human step that may (yes) or may never (no) be approved ahead
+    if (key === 'worktree') { cur.worktree = val.toLowerCase(); return; }
     cur[key] = val;
   });
   if (g.maxParallelRaw === null) g.maxParallel = 1;
@@ -64,7 +74,7 @@ function validate(g, fileName) {
     if (!ID.test(s.id)) err(s.line, `step id "${s.id}" must start with a letter, then lower-case letters, digits and dashes (at most 40)`);
     if (byId.has(s.id)) err(s.line, `step "${s.id}" is defined twice`);
     else byId.set(s.id, s);
-    if (!KINDS.has(s.kind)) { err(s.line, `unknown kind "${s.kind}" (agent, parallel, gate or human)`); continue; }
+    if (!KINDS.has(s.kind)) { err(s.line, `unknown kind "${s.kind}" (agent, parallel, gate, human or app)`); continue; }
     if (s.kind === 'agent') {
       if (!s.helper) err(s.line, `step "${s.id}" needs "helper:" (planner, reviewer, builder or checker)`);
       else if (s.helper.includes(':')) err(s.fieldLines.helper || s.line, `helper "${s.helper}" is not supported in v0.4 (planner, reviewer, builder or checker)`);
@@ -75,7 +85,7 @@ function validate(g, fileName) {
     // One simple command per line: no chaining, pipes, redirects or substitutions (design-v0.4 2, review H2/H4).
     if (s.kind === 'gate') {
       for (const r of s.run) {
-        if (/[;&|<>`]|\$\(/.test(r) || !cleanRun(r)) err(s.fieldLines.run || s.line, `gate "${s.id}": each "run:" line must be one simple command (no ; && | > < \` or $( ), no tabs, double spaces or hidden characters, at most ${MAX_RUN} characters)`);
+        if (!isSimple(r)) err(s.fieldLines.run || s.line, `gate "${s.id}": each "run:" line must be ${SIMPLE}`);
       }
     }
     if (s.kind === 'human' && !s.say) err(s.line, `human step needs "say:" (one plain instruction)`);
@@ -94,10 +104,11 @@ function validate(g, fileName) {
       if (s.retries.length > 1) err(s.retries[1].line, `gate "${s.id}" has more than one "retry:" line (one at most)`);
       if (s.retries.length && s.run.length !== 1) err(s.retries[0].line, `gate "${s.id}": "retry:" needs exactly one "run:" line (it has ${s.run.length})`);
       for (const r of s.retries) {
-        if (!r.value || /[;&|<>`]|\$\(/.test(r.value) || !cleanRun(r.value)) err(r.line, `gate "${s.id}": the "retry:" line must be one simple command (no ; && | > < \` or $( ), no tabs, double spaces or hidden characters, at most ${MAX_RUN} characters)`);
+        if (!isSimple(r.value)) err(r.line, `gate "${s.id}": the "retry:" line must be ${SIMPLE}`);
         else if (s.run.includes(r.value)) err(r.line, `gate "${s.id}": the "retry:" command is the same as its "run:" command; it should run only what failed`);
       }
     }
+    makeFields(s, err);
     for (const k of ['needs', 'gives']) for (const name of s[k]) if (!FIELD.test(name)) err(s.fieldLines[k] || s.line, `field name "${name}" must be lower-case letters, digits and underscores`);
   }
   const giver = new Map();
@@ -110,8 +121,61 @@ function validate(g, fileName) {
     if (s.kind === 'parallel') for (const c of s.steps) if (!byId.has(c)) err(s.fieldLines.steps || s.line, `parallel "${s.id}" names a missing step "${c}"`);
     for (const name of s.needs) if (!giver.has(name)) err(s.fieldLines.needs || s.line, `step "${s.id}" needs "${name}", which no earlier step gives`);
   }
+  fixTargets(g, byId, err);
   if (!errs.length) { const c = cycle(g); if (c) err(byId.get(c[0]).line, `cycle: ${c.join(' -> ')}`); }
   return errs;
+}
+
+// The fields of app steps, working copies and fix rounds, on the step that holds them.
+function makeFields(s, err) {
+  const has = k => !!s.fieldLines[k];
+  const line = k => s.fieldLines[k] || s.line;
+  if (s.kind === 'app') {
+    for (const k of ['start', 'url']) if (!s[k]) err(line(k), `app step "${s.id}" needs "${k}:"`);
+    if (s.start && !isSimple(s.start)) err(line('start'), `app step "${s.id}": the "start:" line must be ${SIMPLE}`);
+    if (s.url && !URL.test(s.url)) err(line('url'), `app step "${s.id}": "url:" must be http://localhost or http://127.0.0.1 with a port (for example http://localhost:3000)`);
+    if (s.shots.some(p => !p.startsWith('/'))) err(line('shots'), `app step "${s.id}": each "shots:" entry must start with /`);
+    if (s.shots.length > 8) err(line('shots'), `app step "${s.id}": "shots:" takes at most 8 entries`);
+  }
+  if (has('worktree')) {
+    if (s.kind !== 'agent') err(line('worktree'), `"worktree:" belongs to an agent step ("${s.id}" is ${s.kind})`);
+    else if (s.worktree !== 'yes' && s.worktree !== 'no') err(line('worktree'), `agent step "${s.id}": "worktree:" must be yes or no`);
+  }
+  if (has('install') || has('manifest')) {
+    const k = has('install') ? 'install' : 'manifest';
+    if (s.kind !== 'agent' || s.worktree !== 'yes') err(line(k), `step "${s.id}": "install:" and "manifest:" need "worktree: yes" on an agent step`);
+    else if (!has('install') || !has('manifest')) err(line(k), `step "${s.id}": "install:" and "manifest:" go together (add the missing one)`);
+    if (has('install') && !isSimple(s.install)) err(line('install'), `step "${s.id}": the "install:" line must be ${SIMPLE}`);
+    if (has('manifest') && !inProject(s.manifest)) err(line('manifest'), `step "${s.id}": "manifest:" must be a file inside the project (a relative path with no "..")`);
+  }
+  if (has('if_file')) {
+    if (s.kind !== 'gate') err(line('if_file'), `"if_file:" belongs to a gate step ("${s.id}" is ${s.kind})`);
+    else if (!inProject(s.if_file)) err(line('if_file'), `gate "${s.id}": "if_file:" must be a file inside the project (a relative path with no "..")`);
+  }
+  if (has('on_fail') && !(s.kind === 'gate' || s.kind === 'app' || (s.kind === 'agent' && s.worktree === 'yes'))) err(line('on_fail'), `"on_fail:" belongs to a gate step, an app step or an agent step with "worktree: yes" (not "${s.id}")`);
+  if (has('fix_rounds')) {
+    if (!has('on_fail')) err(line('fix_rounds'), `step "${s.id}": "fix_rounds:" needs "on_fail:"`);
+    if (!/^[1-3]$/.test(s.fix_rounds)) err(line('fix_rounds'), `step "${s.id}": fix_rounds must be a whole number from 1 to 3`);
+  }
+}
+
+// A fix step is a plain agent step that one "on_fail:" line names and nothing else touches.
+function fixTargets(g, byId, err) {
+  const used = new Set();
+  for (const s of g.steps) {
+    if (!s.fieldLines.on_fail) continue;
+    const id = s.on_fail;
+    const bad = message => err(s.fieldLines.on_fail, `step "${s.id}": "on_fail:" ${message}`);
+    const t = byId.get(id);
+    if (!t) { bad(`names a missing step "${id}"`); continue; }
+    if (t.kind !== 'agent') { bad(`must name an agent step ("${id}" is not an agent step)`); continue; }
+    if (used.has(id)) bad(`names "${id}", which is named by more than one "on_fail:" line (give each its own fix step)`);
+    used.add(id);
+    const extra = ['needs', 'gives', 'after', 'on_fail'].filter(k => t.fieldLines[k]).concat(t.worktree === 'yes' ? ['worktree'] : []);
+    if (extra.length) bad(`fix step "${id}" cannot have ${extra.map(k => `"${k}:"`).join(', ')}`);
+    if (g.steps.some(p => p.kind === 'parallel' && p.steps.includes(id))) bad(`"${id}" is in a parallel; a fix step stands alone`);
+    if (g.steps.some(p => p.after.includes(id))) bad(`"${id}" is named in "after:"; no step can wait for a fix step`);
+  }
 }
 
 // What each step waits for: its after: steps (a parallel stands for its children), the givers of its needs, and for a
@@ -166,4 +230,4 @@ function order(g) {
   return out;
 }
 
-module.exports = { parse, validate, order, deps, KINDS, HELPERS, ID };
+module.exports = { parse, validate, order, deps, isSimple, fixSteps, URL, KINDS, HELPERS, ID };

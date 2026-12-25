@@ -250,12 +250,15 @@ function quarantined(cmdWord, cmd0, args, cwd, ctx, fromPipe = false) {
 // rules.md "## Sources" "- readonly: <path> : <why>": an old system being migrated from. Any change is a hard deny
 // (no CONFIRM); reading stays free. To allow edits, the user removes the line.
 function readonlyRoots(ctx) {
-  return ((ctx.rules && ctx.rules.readonly) || []).map(r => ({ r, abs: norm(path.resolve(toFs(ctx.projectDir), toFs(r.path))) }));
+  const project = toFs(ctx.projectDir);
+  return ((ctx.rules && ctx.rules.readonly) || []).map(r => ({ r, project, abs: norm(path.resolve(project, toFs(r.path))) }));
 }
 function underReadonly(p, cwd, roots) {
   if (!p || !roots.length) return null;
-  const a = norm(path.resolve(toFs(cwd), toFs(p)));
-  return roots.find(x => a === x.abs || inside(a, x.abs)) || null;
+  const abs = path.resolve(toFs(cwd), toFs(p));
+  // Also as the same file of the main copy, when it is in a working copy.
+  const both = [norm(abs), norm(require('./paths').mainPath(roots[0].project, abs))];
+  return roots.find(x => both.some(a => a === x.abs || inside(a, x.abs))) || null;
 }
 function readonlyHit(root, matched) {
   const plain = `this changes ${root.r.path}, which rules.md marks read-only${root.r.reason ? ` (${root.r.reason})` : ''}. ` +
@@ -1247,6 +1250,9 @@ const inForgeDir = (cwd, ctx) => {
   const k = recKey(cwd);
   return forgeInfo(ctx).roots.some(({ F }) => k === F || k.startsWith(`${F}/`));
 };
+// A working copy (.jspark-forge/worktrees/<x>) gets no exemption, as a folder or as a mention: either counts only
+// when the line is unclear (forgeHits), and from there the record's path can be computed in ways no text check sees
+// (".." encoded, path.resolve, split). A builder's clear commands there are unaffected.
 // A copy's destination and sources: bash cp / install / ln / scp (with -t DIR), PowerShell Copy-Item and cmd copy.
 // recursive: -r / -R / -a / -T (bash), -Recurse or /s /e (PowerShell, cmd); whole: -T, the source's contents become
 // the destination itself.

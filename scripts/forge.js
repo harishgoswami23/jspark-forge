@@ -44,7 +44,7 @@ function findProject(start) {
   let d = path.resolve(start);
   for (;;) { if (isInitialised(d)) return d; const up = path.dirname(d); if (up === d) return null; d = up; }
 }
-const projectDirOf = input => process.env.CLAUDE_PROJECT_DIR || (input && input.cwd) || process.cwd();
+const projectDirOf = input => paths.mainOf(process.env.CLAUDE_PROJECT_DIR || (input && input.cwd) || process.cwd());
 
 function rel(dir, p) {
   if (!p) return '';
@@ -382,6 +382,10 @@ const handlers = {
       const fj = path.join(__dirname, 'forge.js').replace(/\\/g, '/');
       if (grs.length === 1) rc.context = `${rc.context}\n\nJSPARK Forge: ${grs[0].text} Show it to the user and wait before continuing it (node "${fj}" graph next ${grs[0].name}).`;
       else if (grs.length > 1) rc.context = `${rc.context}\n\nJSPARK Forge: ${grs.length} build graphs are open. ${grs.map(g => g.text).join(' ')} Show every one of them to the user and wait before continuing any (node "${fj}" graph next <name>; all of them: node "${fj}" graph status).`;
+    } catch { /* never break a session start */ }
+    try { // make: an app left running by an earlier run keeps its port, so say how to stop it
+      const apps = require('./lib/make').running(dir);
+      if (apps.length) rc.context = `${rc.context}\n\nJSPARK Forge: ${apps.join('\nJSPARK Forge: ')}`;
     } catch { /* never break a session start */ }
     try {
       const ml = mapLayer.sessionLine(dir);
@@ -1043,32 +1047,40 @@ function cliGraph(args) {
   const [sub, name, a3, ...rest] = args || [];
   const sid = process.env.CLAUDE_CODE_SESSION_ID || 'manual';
   const fromAt = args.indexOf('--from');
+  // v0.5.2: a command JSPARK Forge runs by itself (a gate's, an install, an app's start) never skips the block list:
+  // what a hook would hold or ask about is not run.
+  const blocked = cmd => {
+    try {
+      const rules = loadRules(dir);
+      const auto = !approvalsFor(dir, sid, rules);
+      let hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, rules), { all: true, keepDbWrite: auto });
+      if (auto) { // approvals off: only what is still refused holds a gate command; what is let through is logged
+        const { blocks, passed } = withoutApprovals(rules, hits);
+        if (!blocks.length) for (const id of new Set(passed.map(h => h.id))) log.append(dir, { time: new Date(), session: sid, kind: 'AUTO', detail: `${id} allowed (approvals are off, gate runner) :: ${cmd}` });
+        hits = blocks;
+      }
+      return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
+    } catch { return 'the block list could not check it'; }
+  };
   const out = {
-    check: () => graphRun.check(dir, name), start: () => graphRun.start(dir, name, sid), next: () => graphRun.next(dir, name, sid),
-    takeover: () => graphRun.takeover(dir, name, sid),
+    check: () => graphRun.check(dir, name), start: () => graphRun.start(dir, name, sid), next: () => graphRun.next(dir, name, sid, { blocked }),
+    takeover: () => graphRun.takeover(dir, name, sid, { blocked }),
     done: () => graphRun.done(dir, name, a3, fromAt >= 0 ? args[fromAt + 1] : '', sid), fail: () => graphRun.fail(dir, name, a3, rest.join(' '), sid),
     rerun: () => graphRun.rerun(dir, name, a3, sid), stop: () => graphRun.stop(dir, name, sid), status: () => (name ? graphRun.status(dir, name) : graphRun.statusAll(dir)),
-    // v0.5.2: a gate that outlasts one tool call. Its commands never skip the block list: what a hook would hold or ask
-    // about is not run here.
-    gate: () => graphRun.gate(dir, name, a3, sid, { blocked: cmd => {
-      try {
-        const rules = loadRules(dir);
-        const auto = !approvalsFor(dir, sid, rules);
-        let hits = check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid }, blockCtx(dir, rules), { all: true, keepDbWrite: auto });
-        if (auto) { // approvals off: only what is still refused holds a gate command; what is let through is logged
-          const { blocks, passed } = withoutApprovals(rules, hits);
-          if (!blocks.length) for (const id of new Set(passed.map(h => h.id))) log.append(dir, { time: new Date(), session: sid, kind: 'AUTO', detail: `${id} allowed (approvals are off, gate runner) :: ${cmd}` });
-          hits = blocks;
-        }
-        return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
-      } catch { return 'the block list could not check it'; }
-    } }),
+    gate: () => graphRun.gate(dir, name, a3, sid, { blocked }),
+    app: () => graphRun.app(dir, name, a3, sid, { blocked }),
   }[sub];
-  if (!out) { process.stdout.write('Usage: forge.js graph check|start|next|takeover|done|fail|rerun|stop|status|gate <name> … (graph status with no name lists every open graph)\n'); return; }
-  try { process.stdout.write(out()); } catch (e) {
+  if (!out) { process.stdout.write('Usage: forge.js graph check|start|next|takeover|done|fail|rerun|stop|status|gate|app <name> … (graph status with no name lists every open graph)\n'); return; }
+  const failed = e => {
     if (!e || !e.busy) throw e;
     process.stdout.write(`Build graph ${String(name).replace(/[^a-z0-9-]/g, '')} is busy (another JSPARK Forge update holds it); nothing changed. Try again in a moment.\n`);
-  }
+  };
+  try {
+    const said = out();
+    // The app step waits for the app, so it answers later.
+    if (said && typeof said.then === 'function') said.then(x => process.stdout.write(x), failed).catch(e => process.stdout.write(`JSPARK Forge could not graph: ${e.message}\n`));
+    else process.stdout.write(said);
+  } catch (e) { failed(e); }
 }
 
 // `forge.js schema [table]` (design-v0.3 1.3): the database layout from migration files; read-only, never a live database.
@@ -1085,7 +1097,28 @@ function cliLaunch(args) {
   process.stdout.write(launch.run(dir, args || []));
 }
 
-const CLI = { schema: cliSchema, lint: cliLint, save: cliSave, show: cliShow, where: cliWhere, waiting: cliWaiting, doctor: cliDoctor, status: cliStatus, usage: cliUsage, decide: cliDecide,
+// `forge.js make start <idea…> | check|graph|status|finish|stop <name>` (make design, section 7). `start` also works in a
+// folder JSPARK Forge has not seen yet. `check` is the plan graph's gate: it exits 1 while the tracks file has a problem.
+function cliMake(args) {
+  const [sub, name] = args || [];
+  if (!['start', 'check', 'graph', 'status', 'finish', 'stop'].includes(sub) || (!name && !['start', 'status'].includes(sub))) {
+    process.stdout.write('Usage: forge.js make start|check|graph|status|finish|stop <name> (start takes the idea; status with no name lists every run)\n');
+    return;
+  }
+  const make = require('./lib/make');
+  const sid = process.env.CLAUDE_CODE_SESSION_ID || 'manual';
+  const dir = cliProject() || (sub === 'start' ? process.cwd() : null);
+  if (!dir) { process.stdout.write(NOT_SET_UP); return; }
+  if (sub === 'check') {
+    const r = make.check(dir, name);
+    process.stdout.write(r.text);
+    process.exitCode = r.code;
+    return;
+  }
+  process.stdout.write(sub === 'start' ? make.start(dir, args.slice(1).join(' '), sid) : make[sub](dir, name, sid));
+}
+
+const CLI = { make: cliMake, schema: cliSchema, lint: cliLint, save: cliSave, show: cliShow, where: cliWhere, waiting: cliWaiting, doctor: cliDoctor, status: cliStatus, usage: cliUsage, decide: cliDecide,
   decisions: cliMemory('list'), check: cliMemory('check'), map: cliMap, launch: cliLaunch, graph: cliGraph };
 if (CLI[event]) {
   try { CLI[event](process.argv.slice(3)); } catch (e) { process.stdout.write(`JSPARK Forge could not ${event}: ${e.message}\n`); }

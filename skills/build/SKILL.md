@@ -27,6 +27,15 @@ Run a build graph step by step. JSPARK Forge keeps the record and checks it; you
      `[graph <name>/<step>]` marker); pass the brief and the inputs. Several agent steps printed together run side by
      side (dispatch them in one message). Write each helper's declared fields as JSON to the report file it names with the
      Write tool (never through the shell), then run the `graph done` command it prints as a command of its own. If a step fails, run `graph fail` with the reason.
+   - **step with a working copy:** the hand-out names a folder and a branch. Put them in the helper's prompt: it works
+     and commits only there. Give `graph next` a 10-minute limit (it makes the working copy and runs its install). If
+     it says a working copy is made first, run `graph next` again. If it says a step was skipped, say so in your
+     summary.
+   - **fix round** (`Not stopped: fix round`, when a check or a step has `on_fail:`): the run goes on. Run
+     `graph next`, which hands the named fix step the failing output; after it, the check runs again.
+   - **app step:** run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" graph app <name> <step>` with the Bash tool as a
+     command of its own, with a 5-minute limit, not in the background. It starts the app, waits for its address and
+     leaves it running.
    - **gate step:** run each command with the Bash tool exactly as written, one per call. JSPARK Forge records the
      exit codes; if one fails, the run stops: show the user the command and its output. If a command can take longer
      than 9 minutes (a long end-to-end suite), do not run it directly: one tool call waits 10 minutes at most, and a

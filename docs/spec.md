@@ -831,6 +831,80 @@ gate with a failing command stops the run and names the command; never more step
 template validates and one (the spike template) runs end to end against real Claude Code [updated 2026-11-20: as
 built in v0.4]; a graph that references an undeclared field fails before the run starts.
 
+### 5.10a Make (idea to running app, built by a team; not released) [owner 2026-12-25]
+
+**Built 2026-12-25** on `dev/make`, on top of build graphs (5.10); not released. Design, the ten points settled after
+the builder check, and the risks: [`2026-12-25-make-design.md`](superpowers/specs/2026-12-25-make-design.md).
+
+**What.** `/jspark-forge:make <idea>`, in an empty folder or an existing project, turns one idea into a spec and a
+staged plan, builds it without questions, and ends with the app running on the person's machine and a pull request when
+the project has a GitHub remote. Several builders work at the same time, with a reviewer and tests, and a board shows
+who is doing what. Not in it: deploying, choosing a host, more than one make run in a project at a time, a runner
+outside Claude Code.
+
+**Why [owner].** "everything must be automated to speed up the development. We are becoming the bottleneck." The owner
+chose to build "the first two together" (idea to running app, and a team of helpers), with "done" meaning running on my
+machine, not deployed.
+
+**Flow.** A graph is fixed before its run and the number of builders is known only after planning, so a make run is two
+graphs. `make start` creates and checks out `make/<name>` (the name is a short form of the idea, at most 24
+characters), writes graph `<name>-plan` and starts it: `plan` (planner), then `check-plan` (gate; on failure the
+planner gets it back, at most 2 times). `make graph` writes `<name>-build` from the tracks file alone (same input, same
+graph), commits the spec, plan, `tracks.json`, briefs and build graph to the run branch, and starts it (the plan graph
+holds this machine's path and is not committed): one builder step per track (`max_parallel: 3`), `install`, `tests`,
+`review`, `fix-review`, `tests-final`, `review-2`, `app`. No human steps. `make finish` writes and prints the summary
+and the `git push` and `gh pr create` commands. A run ends "done" or "done with open findings"; open findings are
+listed, never dropped.
+
+**Before a run.** A folder that is not in git gets `git init` and a first commit of everything the ignore file allows.
+Uncommitted changes, a detached HEAD, an open make run, or a repo being reviewed (5.2b) refuse the start; a repo is
+never marked as the person's own by JSPARK Forge. On uncommitted changes the skill tells Claude to commit them with a
+plain message and start again, without asking.
+
+**Tracks file** (`.jspark-forge/make/<name>/tracks.json`): 1 to 6 tracks with `id`, `title`, `can_change` and `after`
+(no cycle); tracks that can run at the same time must not overlap in `can_change` (compared by the part before the
+first wildcard; when that cannot tell, it counts as overlapping); `app.test`, and optionally `app.install` with
+`app.manifest`, and `app.start` with `app.url` (`http://localhost` or `http://127.0.0.1` with a port); each command one
+simple command; `assumptions`; one brief per track. Without `start`, the last step runs the tests only and the summary
+says so.
+
+**What the graph file gained** (any graph may use it; a graph that uses none of it behaves as before):
+- `- worktree: yes` on an agent step: its own git worktree at `.jspark-forge/worktrees/<graph>-<step>`, branch
+  `forge/<graph>/<step>`, listed in `.git/info/exclude`. At `graph done` the run branch moves to the step's commit by
+  fast-forward only; when the branch has moved, JSPARK Forge rebases the working copy first; on a conflict it aborts
+  the rebase, fails the step with the files and keeps the copy. It never resolves a conflict. Removed when done.
+- `- install:` with `- manifest:` on such a step: run after the copy is made when the manifest is there (180 s);
+  otherwise skipped and said. One `graph next` makes copies for at most 2 ready steps.
+- `- if_file:` on a gate: skipped and said when the file is not there.
+- `- on_fail: <agent step>` and `- fix_rounds:` (1 to 3, default 2) on a gate, an app step or a worktree step: the
+  named step is handed out with the failing output, then the check runs again; after the last round the step fails
+  and the run stops. Every round is on record. On a worktree step this covers a rebase conflict.
+- Step kind `app` (`- start:`, `- url:`, `- shots:`): JSPARK Forge starts the command in the background with a log,
+  waits up to 120 s for a status below 500, records the process id and port, takes screenshots when Playwright is in
+  the project or already available to `npx`, and leaves the app running. It refuses when something already answers
+  at the url. `make stop <name>` stops the app; a new session's start note says it is still running.
+
+**Hooks inside a working copy.** The block list, read-only folders and the decisions shown before an edit apply to a
+file under `.jspark-forge/worktrees/<x>/` as to the same path in the main copy. The limit: the guard on JSPARK Forge's
+own record is a text check, and a command it cannot read clearly is refused, both when it names a working copy and
+when it runs from inside one: a code string that writes, a change whose target cannot be told, files fed into a delete.
+There is no exemption for working copies in the record guard [review 2026-12-25: an exemption let seven computed-path
+commands through].
+
+**Board.** One static page, `.jspark-forge/board.html`, rewritten on every change of a graph's record, reloading every
+5 seconds, with no server and no script. It shows only what the record says: every make run (until `make stop`) with
+both graphs, then other open graphs. A make run's own record is `.jspark-forge/state/make-<name>.json`.
+
+**Enforced:** the tracks check, the fast-forward, gates on real exit codes, the app answering, helper evidence, and the
+block list on `install` and `start`. **Asked for:** that a builder stays in its working copy and in `can_change`, that
+Claude runs the loop and stops after the plan's 2 rounds, and that it runs the push and pull request commands. With
+`- approvals: on` a make run waits at `TRUST GRAPH` for each graph, by design.
+
+**Risks.** Parallel builders multiply token use. The result is only as good as the listed assumptions. The fast-forward
+check catches a builder that did not commit in its working copy, not one that also edited the main copy. With approvals
+off, the commands the planner chose run without a person's yes. A running app holds its port until `make stop` or a
+restart.
+
 ### 5.11 Skill and brief templates (v0.2) [owner 2026-11-07: add; builder: templates]
 
 **What.** Two fill-in templates the kit ships and uses itself: a **skill** (one reusable task Claude picks by its
