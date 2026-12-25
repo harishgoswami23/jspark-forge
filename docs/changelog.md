@@ -262,3 +262,7 @@ be done at the end of our roadmap"; "at least do some research for best in class
 ### Rev 25: v0.9.0 released (2026-12-25)
 **What:** Rev 23 (record guard, issue #18) and Rev 24 (approvals off by default) released as v0.9.0, with the fixes from the review: approvals seen on stay on for the session, a graph changed mid-run keeps its earlier runs on record, guest mode stated as log-only.
 **Why [owner, 2026-12-25]:** after the two pull requests were opened and "merging and a release" named as the owner's to decide, the owner said "Do it".
+
+### Rev 26: make, from an idea to a running app built by a team (2026-12-25)
+**What:** `/jspark-forge:make <idea>` turns one idea into a spec and a staged plan, builds it without questions, and ends with the app running on the person's machine and a pull request when there is a GitHub remote. It is two build graphs (one plans, one is written from the plan). Build graphs gain steps in their own git working copy (`worktree`, with `install` and `manifest`), accepted by fast-forward only; fix rounds for a failed check (`on_fail`, `fix_rounds`); `if_file` on a gate; a step kind `app`; and a board, one local page written from the record. New spec section 5.10a. Built on `dev/make`, not released.
+**Why [owner, 2026-12-25]:** "everything must be automated to speed up the development. We are becoming the bottleneck." After approvals were switched off (v0.9.0), the owner chose to build "the first two together" (idea to running app, and a team of helpers), with "done" meaning "running on my machine", not deployed.

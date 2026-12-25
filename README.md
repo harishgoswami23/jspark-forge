@@ -441,6 +441,119 @@ What JSPARK Forge checks, what it guards, and what it can only ask for:
   send it before the graph is started: it is trusted as it is, and you are shown what you just trusted. A message
   that is close but not exact is answered with the exact text to send; it is never ignored.
 
+## Make: from an idea to a running app
+
+`/jspark-forge:make <idea>` takes one idea in plain words, in an empty folder or an existing project.
+
+- A planner writes a spec and a staged plan. You are asked nothing; what it had to assume is listed at the end.
+- Several builders work side by side, each in its own copy of the code.
+- Tests run, an independent reviewer reads the work, and its findings are fixed and checked again.
+- The app is started and left running on your machine, with screenshots when Playwright is there.
+- With a GitHub remote it ends in a pull request. Nothing is deployed, and no host is chosen for you.
+
+**The flow.** A make run is two build graphs, a small fixed one that plans and one that JSPARK Forge writes from the
+plan, run the same way as any build graph, so a crash, a usage limit or a new session picks up where it was:
+
+```
+make start     idea saved, branch make/<name> created, graph <name>-plan started, board opened
+<name>-plan    plan (planner) -> check-plan (is the tracks file valid?)
+make graph     <name>-build written from tracks.json, committed with the spec, plan and briefs, started
+<name>-build   one builder per track, up to 3 at once -> install (if any) -> tests -> review -> fix-review
+               -> tests-final -> review-2 -> app
+make finish    summary: the app's link, screenshots, assumptions, open findings, time and tokens
+```
+
+- **Before it starts.** A folder that is not in git gets `git init` and a first commit of everything your ignore file
+  allows (an empty folder, an empty commit). With uncommitted changes `make start` refuses and lists them; Claude then
+  commits them with a plain message and starts again, without asking you. It also refuses on a detached HEAD, while
+  another make run is open (one at a time in a project), and in a repo set up as one you are reviewing (the line it
+  prints names `/jspark-forge:init --mine`; JSPARK Forge never marks a repo as yours by itself).
+- **Your branch.** The work is on `make/<name>`, started from the commit you were on. The pull request is from it into
+  the branch you started on.
+- **The end.** A run ends "done" or "done with open findings"; findings the second review finds still open are listed
+  in the summary and on the board.
+
+**What the planner writes**, in `.jspark-forge/make/<name>/`: `spec.md` (with its assumptions), `plan.md`, and
+`tracks.json`, the only one of the three JSPARK Forge reads, plus one brief per track:
+
+```json
+{
+  "app":   { "install": "npm install", "manifest": "package.json", "test": "npm test",
+             "start": "npm run dev", "url": "http://localhost:3000" },
+  "tracks": [
+    { "id": "core", "title": "Data and rules", "can_change": ["src/core/**", "tests/core/**"], "after": [] },
+    { "id": "ui",   "title": "Screens",        "can_change": ["src/ui/**"],                     "after": ["core"] }
+  ],
+  "assumptions": ["Single user, no sign-in: the idea names no accounts."]
+}
+```
+
+There are 1 to 6 tracks. Two tracks that can run at the same time may not change overlapping paths. `install`, `test`
+and `start` are one simple command each, and `url` is `http://localhost` or `http://127.0.0.1` with a port. `start`
+and `url` can both be left out (a library, a command-line tool): the last step then runs the tests only and the summary
+says so. A plan that fails the check goes back to the planner, at most 2 times.
+
+**New in graph files.** `/jspark-forge:make` uses these, and so can any graph you write. A graph that uses none of
+them behaves as before.
+
+| Line | On | What it does |
+|---|---|---|
+| `- worktree: yes` | a helper step | The step works in its own git worktree, `.jspark-forge/worktrees/<graph>-<step>`, on branch `forge/<graph>/<step>` |
+| `- install:` and `- manifest:` | a step with `worktree` | Run right after the working copy is made, when the manifest file is there (180 s at most). Skipped and said when it is not; a failed install fails the step |
+| `- if_file:` | a gate | The gate is skipped, and said, when that file is not in the project |
+| `- on_fail: <step>` | a gate, an app step, a step with `worktree` | On a failed check (on a `worktree` step: a rebase conflict) the run does not stop: the named helper step is handed out with the reason, then it is tried again |
+| `- fix_rounds:` | with `on_fail` | 1 to 3, default 2. After the last round the step fails and the run stops. Every round stays on record |
+| step kind `app`, with `- start:`, `- url:`, `- shots:` | its own step | Starts the command in the background and waits up to 120 s for the url to answer below 500. `shots` are the paths to screenshot (default `/`) |
+
+The step named by `on_fail` is a helper step of its own that nothing else in the graph uses; it runs only if needed.
+
+**Working copies.** The builder commits there. When it reports, JSPARK Forge moves the run branch forward to that
+commit, fast-forward only. If the branch has moved on meanwhile, JSPARK Forge rebases the working copy itself first.
+On a conflict it undoes the rebase, fails the step with the files named and keeps the working copy; it never resolves
+a conflict. With `on_fail`, a fix round then hands that copy to a new builder. A finished step's working copy is
+removed.
+
+**The app.** The app step is refused when something already answers at the url. It fails, with the last lines of the
+log, when the command ends early or the url never answers. Screenshots are best effort: they use Playwright from the
+project or one `npx` already has, and without it the step says so and passes on the url check. The app is left running;
+`make stop <name>` stops it (ask Claude to run it), and a new session tells you it is still running.
+
+**The board.** `.jspark-forge/board.html` is one local page, rewritten on every change of a graph's record; it reloads
+itself every 5 seconds, with no server and no script. It shows each make run with both its graphs (until `make stop`)
+and every other open graph, so it serves `/jspark-forge:build` too: a card per step under Waiting, Working, Done or
+Failed, with time, tokens where known, the assumptions, open findings and the app's link. `make start` opens it once in
+your browser and prints its path.
+
+![The build board: two make runs and one build graph, sample data](docs/make/board-sample.png)
+
+**Enforced** by JSPARK Forge:
+
+- The tracks file is checked before anything is built.
+- The run branch takes a working copy's commit by fast-forward only.
+- A check passes on its command's real exit code, the app step only when the url answers, and a helper step needs
+  evidence that a helper of the right kind ran.
+- The block list, and the decisions shown before an edit, apply to a file in a working copy as in the main one. An
+  `install` or `start` command the block list holds is not run.
+
+**Asked for**, not enforced:
+
+- A builder stays inside its working copy and its track's `can_change`.
+- Claude runs the loop, follows the order, and stops to tell you when the plan still fails after its 2 rounds.
+- Claude runs the `git push` and `gh pr create` lines that `make finish` prints.
+
+**Risks.**
+
+- **Tokens.** Builders side by side multiply token use.
+- **Assumptions.** A product made from one sentence is only as good as what was assumed. It is listed, not asked.
+- **A builder outside its copy.** The fast-forward check catches a builder that did not commit in its working copy, not
+  one that also edited the main copy.
+- **Commands nobody looked at.** The planner chooses the install, test and start commands, and with approvals off they
+  run on your machine with no yes from you; the block list still applies. With `- approvals: on` the run waits for
+  `TRUST GRAPH` at each of its two graphs.
+- **Commits without a question.** Your uncommitted changes are committed before a run, and a folder new to git gets
+  everything committed that the ignore file does not leave out. Check the ignore file for secrets first.
+- **A held port.** The running app keeps its port until `make stop` or a restart of the machine.
+
 ## Commands
 
 | Command | What it does |
@@ -461,6 +574,7 @@ What JSPARK Forge checks, what it guards, and what it can only ask for:
 | `/jspark-forge:launch` | Create the launch list (launch date, 5 blank slots), or show and update it |
 | `/jspark-forge:scope` | Weigh a new idea against the launch list: facts first, then now / after launch / smaller / drop |
 | `/jspark-forge:build` | Run or continue a build graph step by step (`DONE <step>`, `TRUST GRAPH <name>` and `APPROVE AHEAD <graph> <step>` are yours to type); more than one graph can be open |
+| `/jspark-forge:make` | From one idea to a running app: plan, builders in separate working copies, tests, review, the app started on your machine, and a pull request when there is a GitHub remote |
 | `/jspark-forge:init` | Optional. Wrap your own status line (asks first); `--undo-statusline` restores it exactly; `--guest` / `--mine` for someone else's repo or your own |
 
 ## Uninstall
