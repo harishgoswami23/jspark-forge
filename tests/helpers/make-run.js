@@ -81,6 +81,8 @@ module.exports = (FORGE, SID) => {
       for (const id of running().ids) {
         const { s, ids } = running(); // playing one step can end another
         if (!ids.includes(id)) continue;
+        const by = s.steps[id].fixing; // a step that waits for its fix step is not played again
+        if (by && s.steps[by].state !== 'done') continue;
         if (until && until(id)) { held = true; continue; }
         const x = s.graph.steps.find(k => k.id === id);
         if (x.kind === 'gate' || x.kind === 'app') { out.push(graph(dir, x.kind, graphName, id)); continue; }
