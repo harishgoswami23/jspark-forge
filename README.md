@@ -11,6 +11,8 @@
 
 **Claude Code forgets. JSPARK Forge doesn't. Open Claude Code and pick up where you left off in 30 seconds.**
 
+**New: give it an idea and get a running app, built and checked by a team of 14 AI helpers.**
+
 *Rules enforced by hooks, not by hoping Claude remembers.*
 
 A Claude Code based coding tool for non-technical founders: it is a plugin for Claude Code, so you can build software
@@ -19,6 +21,26 @@ without being a coder and without losing your place. Built for Claude Code, by J
 > **Plan-limit saves need a plan that reports usage: Claude Pro, Max, Ultra or Team** (Team: observed, re-checked
 > each release). Claude Code shares plan usage (5-hour and weekly limits) only with plans that report it. On any plan, JSPARK Forge still saves before the context limit and after every
 > step, and `/jspark-forge:handoff` saves on demand.
+
+## A team, not one assistant
+
+Type `/jspark-forge:make <your idea>`. A planner writes the spec and the plan, builders write the code side by side,
+and 10 experts read the work at 3 stages: the plan, the code, and the running app.
+
+- **The team:** architect, security, product, database, QA, DevOps, performance, UX, writer and a tech lead, with the
+  planner, builders, reviewer and checker. The experts can read and run, never edit.
+- **Findings need proof.** A finding without evidence is refused and goes back to the expert who wrote it.
+- **Findings stay in scope.** Bugs in what was built get fixed. Wishes for more are listed as suggestions and left alone.
+- **A run ends.** Fixed stages, at most 2 fix rounds, one last check. Only an open high finding ends a run
+  "done with open findings".
+- **You watch it on a board,** and at the end the app is running on your machine. Details: [Make](#make-from-an-idea-to-a-running-app).
+
+<p align="center"><img alt="The build board of a make run fills up: experts move from waiting to done, findings are counted, and at the end a button opens the running app" src="assets/demo-make-team.gif" width="820"></p>
+<p align="center"><em>A real run, not an illustration: the board of one make run, one frame per change. The idea was a tiny notes page.
+54 steps in 104 minutes; 42 findings, 35 fixed, 0 high.</em></p>
+<!-- Made by docs/launch/shoot_board_frames.js and docs/launch/make_team_gif.py from the board copies of that run. -->
+
+## Pick up where you left off
 
 <p align="center"><img alt="A Claude Code window is closed mid-task; a new session shows where the work stood and carries on" src="assets/demo-resume.gif" width="820"></p>
 <p align="center"><em>An illustration of the flow, with the words JSPARK Forge prints. Not a screen recording.</em></p>
