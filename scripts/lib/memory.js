@@ -47,7 +47,7 @@ function safeSee(dir, see) {
 
 // Project-relative, forward slashes; null when outside the project.
 function relOf(dir, cwd, p) {
-  const abs = path.resolve(cwd || dir, String(p || ''));
+  const abs = paths.mainPath(dir, path.resolve(cwd || dir, String(p || ''))); // a working copy counts as the main copy
   const r = path.relative(dir, abs);
   return !r || r.startsWith('..') || path.isAbsolute(r) ? null : r.replace(/\\/g, '/');
 }

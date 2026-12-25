@@ -44,7 +44,7 @@ function findProject(start) {
   let d = path.resolve(start);
   for (;;) { if (isInitialised(d)) return d; const up = path.dirname(d); if (up === d) return null; d = up; }
 }
-const projectDirOf = input => process.env.CLAUDE_PROJECT_DIR || (input && input.cwd) || process.cwd();
+const projectDirOf = input => paths.mainOf(process.env.CLAUDE_PROJECT_DIR || (input && input.cwd) || process.cwd());
 
 function rel(dir, p) {
   if (!p) return '';

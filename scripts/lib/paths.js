@@ -80,6 +80,22 @@ function display(project, p) {
   return shown.replace(/\\/g, '/');
 }
 
+// Working copies of a make run (make design, settled point 10): hooks treat a file in one as the same file of the
+// project. Text only (no git, no file read): this runs in every hook.
+const worktreesDir = project => path.join(repoForgeDir(project), 'worktrees');
+// A folder that is a working copy, or below one -> the project folder; anything else unchanged.
+function mainOf(p) {
+  const m = String(p).replace(/\\/g, '/').match(/^(.+?)\/\.jspark-forge\/worktrees\/[^/]+(\/|$)/i);
+  return m ? String(p).slice(0, m[1].length) : p;
+}
+// A path below a working copy -> the same path below the project; anything else unchanged.
+function mainPath(project, abs) {
+  const r = path.relative(worktreesDir(project), abs);
+  if (path.isAbsolute(r)) return abs;
+  const [x, ...rest] = r.split(path.sep);
+  return x === '..' || !rest.length ? abs : path.join(project, ...rest);
+}
+
 module.exports = { NAME, claudeHome, normPath, guestId, guestsRoot, guestDir, guestMeta, repoForgeDir, hasRepoState, gitDirOf,
   ownMarker, markOwn, unmarkOwn, isOwn, isGuest, repoRoot,
-  forgeDir, isActive, display };
+  forgeDir, isActive, display, worktreesDir, mainOf, mainPath };

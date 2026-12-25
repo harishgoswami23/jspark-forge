@@ -250,12 +250,15 @@ function quarantined(cmdWord, cmd0, args, cwd, ctx, fromPipe = false) {
 // rules.md "## Sources" "- readonly: <path> : <why>": an old system being migrated from. Any change is a hard deny
 // (no CONFIRM); reading stays free. To allow edits, the user removes the line.
 function readonlyRoots(ctx) {
-  return ((ctx.rules && ctx.rules.readonly) || []).map(r => ({ r, abs: norm(path.resolve(toFs(ctx.projectDir), toFs(r.path))) }));
+  const project = toFs(ctx.projectDir);
+  return ((ctx.rules && ctx.rules.readonly) || []).map(r => ({ r, project, abs: norm(path.resolve(project, toFs(r.path))) }));
 }
 function underReadonly(p, cwd, roots) {
   if (!p || !roots.length) return null;
-  const a = norm(path.resolve(toFs(cwd), toFs(p)));
-  return roots.find(x => a === x.abs || inside(a, x.abs)) || null;
+  const abs = path.resolve(toFs(cwd), toFs(p));
+  // Also as the same file of the main copy, when it is in a working copy.
+  const both = [norm(abs), norm(require('./paths').mainPath(roots[0].project, abs))];
+  return roots.find(x => both.some(a => a === x.abs || inside(a, x.abs))) || null;
 }
 function readonlyHit(root, matched) {
   const plain = `this changes ${root.r.path}, which rules.md marks read-only${root.r.reason ? ` (${root.r.reason})` : ''}. ` +
@@ -1245,8 +1248,13 @@ function inStateDir(p, cwd, ctx) {
 const inForgeDir = (cwd, ctx) => {
   if (!cwd) return false;
   const k = recKey(cwd);
-  return forgeInfo(ctx).roots.some(({ F }) => k === F || k.startsWith(`${F}/`));
+  // A working copy (.jspark-forge/worktrees/<x>) is not the record folder: a builder's commands run there.
+  return forgeInfo(ctx).roots.some(({ F }) => k === F || (k.startsWith(`${F}/`) && !k.startsWith(`${F}/worktrees/`)));
 };
+// The same for a working copy named in a command: such a mention does not name the record folder, unless the line
+// could climb out of it (a ".." segment, or a call that takes a path's parent).
+const WORKTREE_MENTION = /\.jspark-forge(?=[\\/]{1,4}worktrees[\\/]{1,4}\w)/gi;
+const CLIMBS = /(^|[\\/\s'"=,:(])\.\.(?=$|[\\/\s'";,)|&<>])|dirname|split-path|\.parent\b/i;
 // A copy's destination and sources: bash cp / install / ln / scp (with -t DIR), PowerShell Copy-Item and cmd copy.
 // recursive: -r / -R / -a / -T (bash), -Recurse or /s /e (PowerShell, cmd); whole: -T, the source's contents become
 // the destination itself.
@@ -1589,7 +1597,7 @@ function forgeHits(raw, cwd, ctx, dialect) {
   if (acc.recordCode) return ask();
   const unclear = acc.unknownTarget || acc.codeWrites || acc.unknownCmd;
   const inDir = SHORT_NAME.test(raw) || inForgeDir(cwd, ctx);
-  const mentions = forgeMentions(raw);
+  const mentions = forgeMentions(CLIMBS.test(raw) ? raw : raw.replace(WORKTREE_MENTION, ''));
   // The notes file as a change target does not count as naming the folder (issue 18, point 1); any other mention does.
   // A variable that holds the notes path is forgiven too, when every use of it in the line is such a target
   // ('N=<notes>; date >> $N' yes; with 'mv "$(dirname $N)" x' beside it, no). Bash's $_ repeats the last argument of
