@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const paths = require('../scripts/lib/paths');
 const board = require('../scripts/lib/board');
+const FX = require('./helpers/findings-fixtures');
 
 const AT = new Date(2026, 11, 25, 14, 5, 9).getTime();
 const DEAD_PID = 2147480000;
@@ -219,7 +220,7 @@ test('the board shows only what the record says: collect of a hand-written recor
     makes: [{
       name: 'todo', idea: 'a todo list', state: 'building', startedAt: since, endedAt: null, app: null,
       assumptions: ['one'], openFindings: [],
-      changes: [],
+      changes: [], team: [], findings: null,
       graphs: [{ name: 'todo-build', state: 'open', minutes: 2.5, tokens: 1000, steps: [
         step({ id: 'a', kind: 'agent', helper: 'builder', column: 'Done', minutes: 2.5, tokens: 1000, note: 'kept' }),
         step({ id: 'b', kind: 'agent', helper: 'builder', column: 'Working', since }),
@@ -261,4 +262,152 @@ test('what changed during a run, flaky checks and fix rounds are listed with the
   assert.match(html, /Changed while running, taken over without anyone’s approval at 2026-12-25 14:05: tests \(was: npm test; now: true\); run again: tests/);
   assert.match(html, /Flaky in tests: adds &lt;two&gt;/);
   assert.match(html, /Fix rounds for tests: 2/);
+});
+
+// ---------- the expert team: the panel and the count ----------
+const putList = (dir, base, value) => {
+  const at = path.join(dir, '.jspark-forge', 'make', 'todo', 'findings');
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(path.join(at, `${base}.json`), JSON.stringify(value));
+};
+// steps of the build graph: [id, helper, state]
+const teamRun = (dir, steps, extra) => {
+  graph(dir, 'todo-build', steps.map(([id, helper, state]) => [id, helper ? 'agent' : 'gate', state, {}, helper]));
+  make(dir, 'todo', extra);
+};
+const rows = dir => board.collect(dir).makes[0].team;
+const rowOf = (dir, expert) => rows(dir).find(r => r.expert === expert);
+const panel = (html, title) => {
+  const m = html.match(new RegExp(`<section class="panel" aria-label="${title}">([\\s\\S]*?)</section>`));
+  assert.ok(m, `panel ${title}`);
+  return m[1];
+};
+const tableRow = (html, label) => {
+  const m = html.match(new RegExp(`<tr><th scope="row">${label}</th>([\\s\\S]*?)</tr>`));
+  assert.ok(m, `row ${label}`);
+  return [...m[1].matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map(x => x[1]);
+};
+
+test('the team panel: one row per expert with its state and stages; a redo step that is running makes it Working', () => {
+  const dir = project();
+  teamRun(dir, [
+    ['build-web', 'builder', 'done'],
+    ['code-writer', 'writer', 'waiting'],
+    ['code-security', 'security', 'done'], ['check-code-security', '', 'done'], ['redo-code-security', 'security', 'standby'],
+    ['code-reviewer', 'reviewer', 'done'], ['redo-code-reviewer', 'reviewer', 'running'],
+    ['code-database', 'database', 'failed'], ['live-database', 'database', 'waiting'],
+    ['code-devops', 'devops', 'interrupted'],
+    ['code-lead', 'lead', 'done'], ['live-security', 'security', 'done'], ['verify', 'lead', 'waiting'],
+  ]);
+  assert.deepEqual(rows(dir).map(r => [r.expert, r.state, r.stages]), [
+    ['reviewer', 'Working', ['code']],
+    ['security', 'Done', ['code', 'in use']],
+    ['database', 'Failed', ['code', 'in use']],
+    ['devops', 'Working', ['code']],
+    ['writer', 'Waiting', ['code']],
+    ['lead', 'Waiting', ['code']],
+  ]);
+  const html = page(dir);
+  const team = panel(html, 'Team');
+  assert.match(team, /<h3>Team<\/h3>/);
+  assert.match(team, /<th scope="row">security<\/th><td><span class="pill good">Done<\/span><\/td><td>code, in use<\/td>/);
+  assert.ok(html.indexOf('aria-label="Team"') < html.indexOf('class="graph"'), 'the panel comes before the graphs');
+  assert.ok(html.indexOf('class="off"') < html.indexOf('aria-label="Team"'), 'and after the app link');
+});
+
+test('an expert that did not work is listed with its reason, as text', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']], { team: { off: [
+    { expert: 'ux', stage: 'live', why: '<b>none</b>' }, { expert: 'nobody', stage: 'code', why: 'x' }, null,
+  ] } });
+  assert.deepEqual(rowOf(dir, 'ux'), { expert: 'ux', state: 'Not on this run', stages: [], note: '<b>none</b>' });
+  assert.deepEqual(rows(dir).map(r => r.expert), ['security', 'ux']);
+  const html = page(dir);
+  assert.match(html, /&lt;b&gt;none&lt;\/b&gt;/);
+  assert.match(html, /Not on this run/);
+  assert.doesNotMatch(html, /<b>none/);
+});
+
+test('an expert left out of one stage keeps its row and says which stage and why', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']],
+    { team: { off: [{ expert: 'security', stage: 'live', why: 'no app.url: there is nothing running to probe' }] } });
+  assert.deepEqual(rowOf(dir, 'security'),
+    { expert: 'security', state: 'Done', stages: ['code'], note: 'Not in use: no app.url: there is nothing running to probe' });
+});
+
+test('findings are counted by severity and state from the open list; before it every finding counts as open', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']]);
+  const finding = (n, severity, verified) => FX.finding('security', 'code', n, { severity, verified });
+  const list = FX.leadFile('code', [FX.expertFile('security', 'code',
+    [finding(1, 'high', true), finding(2, 'high', true), finding(3, 'medium', true), finding(4, 'low', false)])]);
+  putList(dir, 'code', list);
+  let findings = panel(page(dir), 'Findings');
+  assert.match(findings, /<th scope="col">Severity<\/th><th scope="col">Open<\/th><th scope="col">Fixed<\/th><th scope="col">Not verified<\/th>/);
+  assert.deepEqual(tableRow(findings, 'High'), ['2', '0', '0']);
+  assert.deepEqual(tableRow(findings, 'Medium'), ['1', '0', '0']);
+  assert.deepEqual(tableRow(findings, 'Low'), ['0', '0', '1']);
+  assert.match(findings, /Not checked again yet: every finding counts as open/);
+
+  putList(dir, 'open', FX.openFile([list], f => (f.severity === 'medium' ? 'fixed' : f.verified ? 'open' : 'not verified')));
+  findings = panel(page(dir), 'Findings');
+  assert.deepEqual(tableRow(findings, 'High'), ['2', '0', '0']);
+  assert.deepEqual(tableRow(findings, 'Medium'), ['0', '1', '0']);
+  assert.deepEqual(tableRow(findings, 'Low'), ['0', '0', '1']);
+  assert.doesNotMatch(findings, /Not checked again yet/);
+});
+
+test('an open list that tally does not count from (fixed without proof) keeps the "not checked again" line', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']]);
+  const list = FX.leadFile('code', [FX.expertFile('security', 'code', [FX.finding('security', 'code', 1)])]);
+  putList(dir, 'code', list);
+  const last = FX.openFile([list]);
+  delete last.findings[0].proof;
+  putList(dir, 'open', last);
+  const findings = panel(page(dir), 'Findings');
+  assert.deepEqual(tableRow(findings, 'High'), ['1', '0', '0']);
+  assert.match(findings, /Not checked again yet: every finding counts as open/);
+});
+
+test('no list yet: "No findings filed yet"; a run from before the team has neither panel', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'running']]);
+  assert.match(panel(page(dir), 'Findings'), /No findings filed yet/);
+  assert.doesNotMatch(panel(page(dir), 'Findings'), /<table/);
+
+  // Before the team the reviewer already reviewed: that alone is not a team.
+  const old = project();
+  teamRun(old, [['build', 'builder', 'done'], ['review', 'reviewer', 'done'], ['review-2', 'reviewer', 'waiting']]);
+  assert.deepEqual(rows(old), []);
+  assert.equal(board.collect(old).makes[0].findings, null);
+  assert.doesNotMatch(page(old), /class="panel|>Team<|>Findings<|No findings filed/);
+});
+
+test('a finding title with markup never reaches the page as markup (the page shows counts, and the open list as text)', () => {
+  const dir = project();
+  const bad = '<script>alert(1)</script>';
+  teamRun(dir, [['code-security', 'security', 'done']], { openFindings: [`[high] C-1 ${bad} (src/a.js)`] });
+  const list = FX.leadFile('code', [FX.expertFile('security', 'code',
+    [FX.finding('security', 'code', 1, { title: bad, where: bad, failure: 'ATTACK-INPUT', proof: 'PROOF-TEXT' })])]);
+  putList(dir, 'code', list);
+  const html = page(dir);
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.doesNotMatch(html, /<script|ATTACK-INPUT|PROOF-TEXT/i);
+});
+
+// A list that is there but cannot be read: the count would be short, so the board says which one.
+test('findings: a merged list that cannot be read is named under the count', () => {
+  const dir = project();
+  teamRun(dir, [['code-security', 'security', 'done']]);
+  const filed = FX.expertFile('security', 'plan', [FX.finding('security', 'plan', 1)]);
+  putList(dir, 'plan-security', filed);
+  putList(dir, 'plan', FX.leadFile('plan', [filed]));
+  assert.doesNotMatch(panel(page(dir), 'Findings'), /could not be read/);
+  fs.writeFileSync(path.join(dir, '.jspark-forge', 'make', 'todo', 'findings', 'code.json'), '{ not json <b>');
+  const findings = panel(page(dir), 'Findings');
+  assert.match(findings, /The list of the code stage could not be read: the count may be short/);
+  assert.deepEqual(tableRow(findings, 'High'), ['1', '0', '0']);
+  assert.doesNotMatch(findings, /not json/);
 });

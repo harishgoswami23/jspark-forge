@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const HELPERS = ['builder', 'checker', 'planner', 'reviewer']; // JSPARK Forge's own four
+// JSPARK Forge's own four, then the expert team's ten.
+const HELPERS = ['builder', 'checker', 'planner', 'reviewer', 'architect', 'security', 'product', 'database', 'qa', 'devops', 'performance', 'ux', 'writer', 'lead'];
 const PREFIX = 'jspark-forge:';
 
 function tiers() {

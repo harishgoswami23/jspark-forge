@@ -35,6 +35,9 @@ function ended(pid) {
 
 // When the process started (ms), or null when that cannot be read. It starts a program (PowerShell on Windows, ps
 // elsewhere), so it is for the few places that claim an app is running or stop it, never for a hot path.
+// PowerShell can take longer than 6 s to start on a busy machine (seen on CI): a wrong "not this app" leaves an app
+// running, so the wait is generous.
+const START_ASK_MS = 20000;
 function startedAt(pid) {
   const win = process.platform === 'win32';
   // The full path on Windows: a bare name would be looked for in the project folder first.
@@ -42,7 +45,7 @@ function startedAt(pid) {
   const args = win ? ['-NoProfile', '-NonInteractive', '-Command',
     `[int64]((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds`]
     : ['-o', 'lstart=', '-p', String(pid)];
-  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 6000, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
+  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: START_ASK_MS, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
   const said = String(r.stdout || '').trim();
   const ms = r.status === 0 && said ? (win ? Number(said) : Date.parse(said)) : NaN;
   return Number.isFinite(ms) ? ms : null;
@@ -125,7 +128,7 @@ function tailOf(log) {
   return lines.slice(-TAIL_LINES).join('\n');
 }
 
-async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 500 }) {
+async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 500, freeMs = 0 }) {
   const no = reason => ({ ok: false, reason, tail: '' });
   let port, host;
   try {
@@ -136,7 +139,11 @@ async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 
   } catch { return no(`${url} is not an http address; correct the url`); }
   if (!shell) return no('Git Bash was not found on this machine, so the app was not started; install Git for Windows');
   // Otherwise an app left over from an earlier run would answer for this one.
-  if (await listening(host, port)) return no(`something already answers at ${url}; stop it first`);
+  // freeMs: the caller has just stopped an app on this address; its last process may need a moment to let the port go.
+  for (const until = Date.now() + freeMs; await listening(host, port);) {
+    if (Date.now() >= until) return no(`something already answers at ${url}; stop it first`);
+    await new Promise(r => setTimeout(r, 100));
+  }
 
   let child, fd = null, ended = null;
   const began = Date.now();

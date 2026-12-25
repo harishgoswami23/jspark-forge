@@ -742,7 +742,7 @@ or a change of account, and the part a second person can read. It is also where 
 
 | Node kind | What it does | Example |
 |---|---|---|
-| `agent` | One of the four helpers (5.15; the helper carries the model tier), with a brief, inputs and output fields | "build task 5: inputs = plan section, previous report; outputs = commit, test totals, leftovers" |
+| `agent` | One of JSPARK Forge's fourteen helpers (5.15; the helper carries the model tier), with a brief, inputs and output fields | "build task 5: inputs = plan section, previous report; outputs = commit, test totals, leftovers" |
 | `parallel` | Runs its child nodes together, capped by `max_parallel` and plan usage | two document tasks beside one build task |
 | `gate` | A fixed check list that must pass: tests, lint, a browser check script | "full test run green; no banned words" |
 | `human` | The graph pauses and shows one plain instruction; it continues only on the person's reply | "run this `!` command", "approve the mockup", "merge main" |
@@ -753,7 +753,7 @@ reports are kept in the handoff but never parsed. The graph is **fixed before th
 that the graph offers, never add nodes or edges while running.
 
 **Rules.**
-- [updated 2026-11-20: as built in v0.4] No model per node: each `agent` node names one of the four helpers, and
+- [updated 2026-11-20: as built in v0.4] No model per node: each `agent` node names one of JSPARK Forge's helpers, and
   the helper carries the model tier (light for mechanical steps, strongest for design and review; 5.15). Minutes
   per node are measured; tokens are shown only when Claude Code reports them, else "not reported"; estimates come
   only from the graph's own `estimate:` lines, marked "estimate".
@@ -838,8 +838,8 @@ the builder check, and the risks: [`2026-12-25-make-design.md`](superpowers/spec
 
 **What.** `/jspark-forge:make <idea>`, in an empty folder or an existing project, turns one idea into a spec and a
 staged plan, builds it without questions, and ends with the app running on the person's machine and a pull request when
-the project has a GitHub remote. Several builders work at the same time, with a reviewer and tests, and a board shows
-who is doing what. Not in it: deploying, choosing a host, more than one make run in a project at a time, a runner
+the project has a GitHub remote. Several builders work at the same time, with tests and a team of experts, and a board
+shows who is doing what. Not in it: deploying, choosing a host, more than one make run in a project at a time, a runner
 outside Claude Code.
 
 **Why [owner].** "everything must be automated to speed up the development. We are becoming the bottleneck." The owner
@@ -850,11 +850,49 @@ machine, not deployed.
 graphs. `make start` creates and checks out `make/<name>` (the name is a short form of the idea, at most 24
 characters), writes graph `<name>-plan` and starts it: `plan` (planner), then `check-plan` (gate; on failure the
 planner gets it back, at most 2 times). `make graph` writes `<name>-build` from the tracks file alone (same input, same
-graph), commits the spec, plan, `tracks.json`, briefs and build graph to the run branch, and starts it (the plan graph
-holds this machine's path and is not committed): one builder step per track (`max_parallel: 3`), `install`, `tests`,
-`review`, `fix-review`, `tests-final`, `review-2`, `app`. No human steps. `make finish` writes and prints the summary
-and the `git push` and `gh pr create` commands. A run ends "done" or "done with open findings"; open findings are
-listed, never dropped.
+graph), commits the spec, plan, `tracks.json`, briefs and build graph to the run branch, and starts it: one builder
+step per track (`max_parallel: 3`), `install`, `tests`, the code stage, `fix-review`, `tests-final`, `app`, the running
+app stage, `fix-live`, `tests-last`, `app-final`, `verify` (the stages are the expert team's, below). No human steps.
+`make finish` writes and prints the summary and the `git push` and `gh pr create` commands. A run ends "done" or "done
+with open findings"; open findings are listed, never dropped.
+
+**The expert team.** [owner 2026-12-25] Design:
+[`2026-12-25-expert-team-design.md`](superpowers/specs/2026-12-25-expert-team-design.md).
+Ten helpers that judge and never fix: architect, security, product, database, qa, devops, performance, ux, writer and
+lead, with the existing reviewer on the code. All are on the strongest tier and have no edit tools.
+
+- **Three stages.** On the plan (before anything is built): architect, security, product, database. On the code:
+  reviewer, security, architect, database, devops, performance, writer. On the running app: qa, security, ux, product,
+  performance. Each stage: the experts, a check step for each, then the lead with its own check; the builder or planner
+  works the lead's list. The lead checks every finding once more at the end (`verify`).
+- **Who works.** Default: the whole team. `make start --team lean`: reviewer and security, and the lead. The planner may
+  switch off architect, database, qa, devops, performance, ux and writer for the code and running app stages, with a
+  reason; security, product and lead it cannot. Without `app.url`, security, ux and performance leave the running app
+  stage. Everyone left out is listed with the reason.
+- **Findings.** One JSON block per expert, saved word for word by the session to
+  `.jspark-forge/make/<name>/findings/<stage>-<expert>.json` (`<stage>.json` for the lead, `open.json` for the last
+  check) and checked by `make check-findings`; a refusal goes back to the same expert, at most 2 fix rounds. The files
+  are not committed (they can hold working attack input) and the summary never holds a proof.
+- **Scope.** The scope of a run is its idea, `spec.md` and `plan.md`, and what was built from them. Something the idea
+  did not ask for is not a finding: it goes to `out_of_scope`, is shown as a suggestion and is never worked on. A real
+  bug or security weakness in what was built is in scope also when no requirement names it. QA finds bugs in two passes:
+  test cases from the spec, then a bug hunt with a fixed list.
+- **A run ends.** The stages are fixed and no expert asks for another round; the last check decides only on listed
+  findings and adds none (something new is a line "seen late:" under `out_of_scope`); a finding without proof never
+  rises above low; a failed check gets at most 2 fix rounds; only an open high finding ends a run "done with open
+  findings" (a findings list that cannot be read does too, since nothing in it was checked).
+- **Graph additions.** `{forge}` at the start of a gate's `run:` or `retry:` line stands for this machine's `forge.js`;
+  `- replaces: <app step>` on an app step stops that step's app first, only when it is still that app; ten more helper
+  names that any graph may use.
+- **Enforced:** the shape of every findings file and the proof behind a high finding; that every expert on the run filed
+  before the lead merged; that a redo is done by a new helper of the same kind; that an open high finding ends the run
+  "done with open findings". **Asked for:** that an expert followed its method in depth; that the security probe stayed
+  on the run's own address; that a proof is true; that a finding is in scope (enforced: without proof it is never high, and low on the lead's list); that an
+  expert changed no file (it has a shell).
+- **Cost.** For a web app with the whole team: about 20 expert runs on the strongest model (a run without the team had 2
+  reviews), and a build graph of 40 working steps and 22 on standby (two tracks, with an install). Lean: about 8.
+- **Not certification.** The team names risks and certifies nothing (not SOC 2, ISO or GDPR sign-off); nothing outside
+  the run's own address is tested. **Risks:** the lead's mistakes are the run's mistakes; a proof can be invented.
 
 **Before a run.** A folder that is not in git gets `git init` and a first commit of everything the ignore file allows.
 Uncommitted changes, a detached HEAD, an open make run, or a repo being reviewed (5.2b) refuse the start; a repo is
@@ -1092,7 +1130,8 @@ of good design; the check that matters is Claude looking at the running UI (Play
 **Built 2026-11-20 (v0.2):** `agents/planner.md`, `reviewer.md`, `builder.md`, `checker.md`, `rules/model-tiers.json`;
 verified with real Claude Code (the checker was dispatched and ran).
 
-**What.** JSPARK Forge ships four helper agents, each pinned to a model **tier** with a one-line reason, so the right
+**What.** JSPARK Forge ships fourteen helper agents (the four below, and the ten of the expert team, 5.10a, all on the
+strongest tier), each pinned to a model **tier** with a one-line reason, so the right
 strength of model does each job without the user choosing every time. Built with the skill and brief templates
 (5.11): a brief is one job for one helper, and the helper decides the model.
 
@@ -1122,7 +1161,8 @@ strength of model does each job without the user choosing every time. Built with
   hooks and status line behaviour checked per surface before claiming it.
 - Components: `.claude-plugin/plugin.json`, `hooks/hooks.json`, `skills/` (resume, handoff, init; later decisions,
   scope-check, security, capacity, dashboard), `scripts/` (Node, no dependencies), `rules/default-blocklist.json`.
-  [updated 2026-11-20: v0.5] Also `agents/` (the four helpers, 5.15) and `.mcp.json`: two servers (the code map
+  [updated 2026-11-20: v0.5] Also `agents/` (the fourteen helpers, 5.15 and 5.10a) and `.mcp.json`: two servers (the
+  code map
   engine, Playwright) started through one launcher, `scripts/mcp/run.js`. The pinned packages are installed once
   with `npm` into `~/.claude/jspark-forge/engines/`, in the background, never inside a hook; an install that was cut
   short is cleaned up and done again at the next start.

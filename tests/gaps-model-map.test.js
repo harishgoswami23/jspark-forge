@@ -38,7 +38,8 @@ test('lintAgent: the description must say when to use it ("Use for") and why tha
 
 test('lint: the shipped helper files pass, and the default paths include them', () => {
   const files = lint.defaultPaths(ROOT).filter(f => path.basename(path.dirname(f)) === 'agents');
-  assert.deepEqual(files.map(f => path.basename(f)), ['builder.md', 'checker.md', 'planner.md', 'reviewer.md']);
+  assert.deepEqual(files.map(f => path.basename(f)), ['architect.md', 'builder.md', 'checker.md', 'database.md', 'devops.md', 'lead.md', 'performance.md',
+    'planner.md', 'product.md', 'qa.md', 'reviewer.md', 'security.md', 'ux.md', 'writer.md']); // the four, and the expert team
   const out = spawnSync(process.execPath, [FORGE, 'lint', ...files], { encoding: 'utf8', cwd: ROOT });
   assert.equal(out.status, 0, out.stdout);
   assert.match(out.stdout, /^ok .*builder\.md$/m);

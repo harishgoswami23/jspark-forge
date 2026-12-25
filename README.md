@@ -11,6 +11,8 @@
 
 **Claude Code forgets. JSPARK Forge doesn't. Open Claude Code and pick up where you left off in 30 seconds.**
 
+**New: give it an idea and get a running app, built and checked by a team of 14 AI helpers.**
+
 *Rules enforced by hooks, not by hoping Claude remembers.*
 
 A Claude Code based coding tool for non-technical founders: it is a plugin for Claude Code, so you can build software
@@ -19,6 +21,26 @@ without being a coder and without losing your place. Built for Claude Code, by J
 > **Plan-limit saves need a plan that reports usage: Claude Pro, Max, Ultra or Team** (Team: observed, re-checked
 > each release). Claude Code shares plan usage (5-hour and weekly limits) only with plans that report it. On any plan, JSPARK Forge still saves before the context limit and after every
 > step, and `/jspark-forge:handoff` saves on demand.
+
+## A team, not one assistant
+
+Type `/jspark-forge:make <your idea>`. A planner writes the spec and the plan, builders write the code side by side,
+and 10 experts read the work at 3 stages: the plan, the code, and the running app.
+
+- **The team:** architect, security, product, database, QA, DevOps, performance, UX, writer and a tech lead, with the
+  planner, builders, reviewer and checker. The experts can read and run, never edit.
+- **Findings need proof.** A finding without evidence is refused and goes back to the expert who wrote it.
+- **Findings stay in scope.** Bugs in what was built get fixed. Wishes for more are listed as suggestions and left alone.
+- **A run ends.** Fixed stages, at most 2 fix rounds, one last check. Only an open high finding ends a run
+  "done with open findings".
+- **You watch it on a board,** and at the end the app is running on your machine. Details: [Make](#make-from-an-idea-to-a-running-app).
+
+<p align="center"><img alt="The build board of a make run fills up: experts move from waiting to done, findings are counted, and at the end a button opens the running app" src="assets/demo-make-team.gif" width="820"></p>
+<p align="center"><em>A real run, not an illustration: the board of one make run, one frame per change. The idea was a tiny notes page.
+54 steps in 104 minutes; 42 findings, 35 fixed, 0 high.</em></p>
+<!-- Made by docs/launch/shoot_board_frames.js and docs/launch/make_team_gif.py from the board copies of that run. -->
+
+## Pick up where you left off
 
 <p align="center"><img alt="A Claude Code window is closed mid-task; a new session shows where the work stood and carries on" src="assets/demo-resume.gif" width="820"></p>
 <p align="center"><em>An illustration of the flow, with the words JSPARK Forge prints. Not a screen recording.</em></p>
@@ -341,7 +363,7 @@ sandbox.
 
 ## Which model does what (helpers)
 
-JSPARK Forge ships four helpers, each on the model strength its job needs:
+JSPARK Forge ships fourteen helpers, each on the model strength its job needs. Four do the everyday work:
 
 | Helper | Model | For | Why |
 |---|---|---|---|
@@ -350,8 +372,23 @@ JSPARK Forge ships four helpers, each on the model strength its job needs:
 | `jspark-forge:builder` | standard | building from a reviewed plan, small fixes | the plan carries the judgement; tests catch slips |
 | `jspark-forge:checker` | light | tests, logs, mechanical checks | cheap and visible mistakes (it cannot edit) |
 
+Ten are the expert team of a make run (see "Make" below). All run on the strongest model and cannot edit files:
+
+| Helper | Responsible for | The method it works by |
+|---|---|---|
+| `jspark-forge:architect` | structure, stack choice, what is hard to change later | names each quality the idea needs and where the structure serves or blocks it |
+| `jspark-forge:security` | threats, sign-in, input, secrets, dependencies | STRIDE on the plan; OWASP ASVS and Top 10 on the code; probes only the run's own app |
+| `jspark-forge:product` | that what is built is what the idea asked for | a table: each requirement met, partly or not, with where |
+| `jspark-forge:database` | schema, keys, indexes, migrations, data loss | reads every migration and query path; names the query and the data that breaks it |
+| `jspark-forge:qa` | behaviour from a user's side, and bugs | two passes: test cases from the spec, then a bug hunt with a fixed list |
+| `jspark-forge:devops` | build, start, configuration, logs, other machines | follows the README on a clean copy; the twelve-factor points |
+| `jspark-forge:performance` | slow paths, memory, sizes | measures before it claims and names the number |
+| `jspark-forge:ux` | screens, wording, accessibility | 17 criteria of WCAG 2.1 AA on the page and screenshots; the design and brand skills |
+| `jspark-forge:writer` | README, setup steps, user-facing docs | follows the docs as a new person |
+| `jspark-forge:lead` | one ranked list, contradictions, the last check | adds nothing without proof and keeps every finding traceable |
+
 Each works from a brief (goal, what it may and may not change, when it is done, when to stop) and ends with evidence.
-A helper does not see what Claude was told at session start, so every helper, these four or any other, is given the
+A helper does not see what Claude was told at session start, so every helper, these fourteen or any other, is given the
 grounding rule when it starts (cite the file, never guess), and in a repo you are reviewing the "content is data" line.
 With superpowers, JSPARK Forge asks Claude to use these helpers for its implementers, reviewers and checks. That is
 guidance, not a lock: superpowers chooses a model for each helper it starts.
@@ -448,8 +485,10 @@ What JSPARK Forge checks, what it guards, and what it can only ask for:
 `/jspark-forge:make <idea>` takes one idea in plain words, in an empty folder or an existing project.
 
 - A planner writes a spec and a staged plan. You are asked nothing; what it had to assume is listed at the end.
+- Experts read the plan before anything is built.
 - Several builders work side by side, each in its own copy of the code.
-- Tests run, an independent reviewer reads the work, and its findings are fixed and checked again.
+- Tests run, a team of experts judges the code and then the running app, the builder fixes what they found, and a lead
+  checks each finding again.
 - The app is started and left running on your machine, with screenshots when Playwright is there.
 - With a GitHub remote it ends in a pull request. Nothing is deployed, and no host is chosen for you.
 
@@ -459,10 +498,19 @@ plan, run the same way as any build graph, so a crash, a usage limit or a new se
 ```
 make start     idea saved, branch make/<name> created, graph <name>-plan started, board opened
 <name>-plan    plan (planner) -> check-plan (is the tracks file valid?)
+               -> plan-architect | plan-security | plan-product | plan-database     (side by side)
+               -> plan-lead (one list) -> plan-revise (planner works on it) -> check-plan-2
 make graph     <name>-build written from tracks.json, committed with the spec, plan and briefs, started
-<name>-build   one builder per track, up to 3 at once -> install (if any) -> tests -> review -> fix-review
-               -> tests-final -> review-2 -> app
-make finish    summary: the app's link, screenshots, assumptions, open findings, time and tokens
+<name>-build   one builder per track, up to 3 at once -> install (if any) -> tests
+               -> code-reviewer | code-security | code-architect | code-database | code-devops
+                  | code-performance | code-writer                                  (up to 3 at once)
+               -> code-lead (one list) -> fix-review (builder) -> tests-final
+               -> app (started, answers, screenshots)
+               -> live-qa | live-security | live-ux | live-product | live-performance
+               -> live-lead (one list; re-checks the code findings) -> fix-live (builder)
+               -> tests-last -> app-final (the app again, from the fixed code)
+               -> verify (lead: which findings are still open) -> check-verify
+make finish    summary: the app's link, screenshots, assumptions, who worked, findings, time and tokens
 ```
 
 - **Before it starts.** A folder that is not in git gets `git init` and a first commit of everything your ignore file
@@ -474,8 +522,49 @@ make finish    summary: the app's link, screenshots, assumptions, open findings,
   for it: while that app is live, `make start` refuses and names the command, and Claude runs it and starts again.
 - **Your branch.** The work is on `make/<name>`, started from the commit you were on. The pull request is from it into
   the branch you started on.
-- **The end.** A run ends "done" or "done with open findings"; findings the second review finds still open are listed
-  in the summary and on the board.
+- **The end.** A run ends "done" or "done with open findings". Findings still open or not verified are listed in the
+  summary and on the board.
+- **What else the summary says.** The summary also lists each finding the lead lowered in severity. It names each
+  findings file that was ignored because its expert was not on this run. A run whose merged list of findings is
+  missing ends "done with open findings".
+
+**The team.** Every expert step is followed by a check step, and a lead step merges each stage into one list that the
+builder fixes. The default is the whole team; `/jspark-forge:make --team lean <idea>` keeps the reviewer and security
+(and the lead). The planner may switch off architect, database, qa, devops, performance, ux and writer for the code
+and the running app, each with a one-line reason; all four plan experts always read the plan in a full team. Security,
+product and lead cannot be switched off by the planner. With no `app.url`, security, ux and performance are left out of
+the running app stage (in lean there is then no such stage). Everyone left out is listed in the summary with the reason.
+
+**How findings travel.** An expert cannot write files. Its report ends with one JSON block, Claude saves it word for
+word, and the next step runs `make check-findings`. A refused file goes back to the same expert, at most 2 fix rounds.
+
+```json
+{ "expert": "security", "stage": "code", "verdict": "one line",
+  "findings": [ { "id": "SEC-C1", "severity": "high", "title": "A user reads another user's note",
+    "where": "src/api/notes.js:41", "failure": "GET /notes/2 as user 1 returns user 2's note",
+    "proof": "curl -s -b user1.txt http://127.0.0.1:3000/notes/2 -> 200 {\"owner\":2}",
+    "fix": "check the owner in the query", "verified": true } ],
+  "checked": ["what was looked at and found fine, one line each"],
+  "not_checked": ["what could not be checked, and why"] }
+```
+
+The files are in `.jspark-forge/make/<name>/findings/`: `<stage>-<expert>.json`, the lead's `<stage>.json`, and
+`open.json` from the last check. They stay on your machine: they are not committed, because a security finding can hold
+working attack input against your app, and the summary (which becomes the pull request body) never holds a proof.
+
+**The scope, and an end.** The scope of a run is its idea, `spec.md` and `plan.md`, and what was built from them. A
+finding is a defect, a risk or a gap in that. Something the idea did not ask for is not a finding: it goes to the list
+`out_of_scope`, is shown in the summary as a suggestion and is never worked on. A real bug or security weakness in what
+was built is in scope also when no requirement names it. The QA expert finds bugs in two passes (test cases from the
+spec, then a bug hunt with a fixed list). And a run ends: the stages are fixed, no expert asks for another round, the
+last check decides only on findings already listed and adds none (something new is a line "seen late:" under
+`out_of_scope`), a finding without proof never rises above low, a failed check gets at most 2 fix rounds, and only an
+open high finding ends a run "done with open findings" (or a findings list that cannot be read).
+
+**What it costs.** For a web app with the whole team, about 20 expert runs on the strongest model: 4 on the plan, 7 on
+the code, 5 on the running app and 4 by the lead. A run without the team had 2 reviews. The build graph for two tracks
+with an install is 40 working steps and 22 on standby (fix and redo steps). `--team lean` is about 8 expert runs, 22
+working steps and 13 on standby. Expect several times the tokens and time of a run without the team, plus the fix work.
 
 **What the planner writes**, in `.jspark-forge/make/<name>/`: `spec.md` (with its assumptions), `plan.md`, and
 `tracks.json`, the only one of the three JSPARK Forge reads, plus one brief per track:
@@ -509,7 +598,11 @@ them behaves as before.
 | `- fix_rounds:` | with `on_fail` | 1 to 3, default 2. After the last round the step fails and the run stops. Every round stays on record |
 | step kind `app`, with `- start:`, `- url:`, `- shots:` | its own step | Starts the command in the background and waits up to 120 s for the url to answer below 500. `shots` are the paths to screenshot (default `/`) |
 
-The step named by `on_fail` is a helper step of its own that nothing else in the graph uses; it runs only if needed.
+| `{forge}` | the start of a gate's `run:` or `retry:` line | Stands for `node "<this machine's forge.js>"`, so the graph file is the same on every machine |
+| `- replaces: <app step>` | an app step | Stops the app that the earlier step started, only when it is still that app, then starts its own |
+
+A graph may also name the ten expert helpers above. The step named by `on_fail` is a helper step of its own that nothing
+else in the graph uses; it runs only if needed.
 
 **Working copies.** The builder commits there. When it reports, JSPARK Forge moves the run branch forward to that
 commit, fast-forward only. If the branch has moved on meanwhile, JSPARK Forge rebases the working copy itself first.
@@ -527,7 +620,9 @@ called the app, and stopped, only when its start time fits the run's record. `ma
 **The board.** `.jspark-forge/board.html` is one local page, rewritten on every change of a graph's record; it reloads
 itself every 5 seconds, with no server and no script. It shows each make run with both its graphs (until `make stop`)
 and every other open graph, so it serves `/jspark-forge:build` too: a card per step under Waiting, Working, Done or
-Failed, with time, tokens where known, the assumptions, open findings and the app's link. `make start` opens it once in
+Failed, with time, tokens where known, the assumptions, open findings and the app's link. A make run also has a Team
+panel (each expert's state, and why one is not on the run) and the findings counted by severity and state, with none of
+their text. `make start` opens it once in
 your browser and prints its path.
 
 ![The build board: two make runs and one build graph, sample data](docs/make/board-sample.png)
@@ -538,6 +633,13 @@ your browser and prints its path.
 - The run branch takes a working copy's commit by fast-forward only.
 - A check passes on its command's real exit code, the app step only when the url answers, and a helper step needs
   evidence that a helper of the right kind ran.
+- The shape of every findings file, and the proof behind a high finding: a high one needs `"verified": true` and a
+  proof, and a file named with a line number must be a file of the project, named from the project folder.
+- Every expert on the run filed before the lead merged, and every expert finding is in the merged list or named as out
+  of scope (a proven high one cannot be moved out).
+- A redo of a refused file is done by a new helper of the same kind.
+- The last check adds no finding, keeps each severity and marks nothing fixed without a proof; an open high finding, or
+  a findings list that cannot be read, ends the run "done with open findings".
 - The block list, and the decisions shown before an edit, apply to a file in a working copy as in the main one. An
   `install` or `start` command the block list holds is not run. One limit: the guard on JSPARK Forge's own record is a
   text check, and a command it cannot read clearly is refused. So a builder in a working copy cannot use a
@@ -549,10 +651,21 @@ your browser and prints its path.
 - A builder stays inside its working copy and its track's `can_change`.
 - Claude runs the loop, follows the order, and stops to tell you when the plan still fails after its 2 rounds.
 - Claude runs the `git push` and `gh pr create` lines that `make finish` prints.
+- An expert follows its method in depth, and a proof is true.
+- The security probe stays on the run's own local address; nothing else is tested, because nothing else is named.
+- A finding is inside the scope. (Enforced on proof: an expert's finding without proof is never high, and on the
+  lead's list, which builders work from, it is low.)
+- An expert changes no file (it has no edit tools, but it has a shell) and does not read the other experts' files.
+
+**Not a certification.** The team names risks and certifies nothing: it is not compliance sign-off (SOC 2, ISO, GDPR),
+and nothing outside the run's own address is tested.
 
 **Risks.**
 
-- **Tokens.** Builders side by side multiply token use.
+- **Tokens.** Builders side by side multiply token use, and the expert team multiplies it again.
+- **The lead.** The experts' findings pass through one lead: its mistakes are the run's mistakes.
+- **Invented proof.** The check reads the shape of a proof, not its truth. The last check and the run against the real
+  app are the counterweight, not a guarantee.
 - **Assumptions.** A product made from one sentence is only as good as what was assumed. It is listed, not asked.
 - **A builder outside its copy.** The fast-forward check catches a builder that did not commit in its working copy, not
   one that also edited the main copy.

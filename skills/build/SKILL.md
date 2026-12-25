@@ -36,6 +36,9 @@ Run a build graph step by step. JSPARK Forge keeps the record and checks it; you
    - **app step:** run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" graph app <name> <step>` with the Bash tool as a
      command of its own, with a 5-minute limit, not in the background. It starts the app, waits for its address and
      leaves it running.
+   - **`{forge}` in a gate:** a `run:` line that begins `{forge} ` in the graph file means this machine's JSPARK Forge
+     command line. The hand-out prints it written out: run what is printed. An app step with `- replaces:` stops the
+     earlier step's app itself.
    - **gate step:** run each command with the Bash tool exactly as written, one per call. JSPARK Forge records the
      exit codes; if one fails, the run stops: show the user the command and its output. If a command can take longer
      than 9 minutes (a long end-to-end suite), do not run it directly: one tool call waits 10 minutes at most, and a

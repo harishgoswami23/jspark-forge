@@ -13,6 +13,8 @@ const FORGE = path.join(__dirname, '..', 'scripts', 'forge.js');
 const M = require('../scripts/lib/make');
 const G = require('../scripts/lib/graph-run');
 const A = require('../scripts/lib/app-step');
+const team = require('../scripts/lib/team');
+const { finding, expertFile, leadFile, openFile, fill } = require('./helpers/findings-fixtures');
 const SID = 'mk-1';
 const skip = G.gateShell() ? false : 'no shell to run commands with (Git Bash not found)';
 const IDENTITY = { GIT_AUTHOR_NAME: 'me', GIT_AUTHOR_EMAIL: 'me@example.com', GIT_COMMITTER_NAME: 'me', GIT_COMMITTER_EMAIL: 'me@example.com' };
@@ -24,17 +26,13 @@ const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: tr
 const read = file => fs.readFileSync(file, 'utf8');
 const json = file => JSON.parse(read(file));
 const branch = dir => git(dir, 'symbolic-ref', '--short', 'HEAD');
-const env = (dir, approvals = '') => Object.assign({}, process.env, IDENTITY, { CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: SID,
-  CLAUDE_CODE_SESSION_ATTENDED: '1', JSPARK_FORGE_APPROVALS: approvals, JSPARK_FORGE_NO_BROWSER: '1' });
-const forge = (dir, args, approvals) => spawnSync(process.execPath, [FORGE, ...args], { cwd: dir, encoding: 'utf8', env: env(dir, approvals) });
-const make = (dir, ...args) => forge(dir, ['make', ...args]).stdout;
-const graph = (dir, ...args) => forge(dir, ['graph', ...args]).stdout;
+const run = require('./helpers/make-run')(FORGE, SID);
+const { env, forge, make, graph, helper, play } = run;
 const hook = (dir, event, input) => spawnSync(process.execPath, [FORGE, event], { encoding: 'utf8', env: env(dir),
   input: JSON.stringify(Object.assign({ session_id: SID, cwd: dir, source: 'startup' }, input)) });
 
 const at = (dir, ...p) => path.join(dir, '.jspark-forge', ...p);
-const record = (dir, name) => json(at(dir, 'state', `make-${name}.json`));
-const graphState = (dir, n) => json(at(dir, 'state', `graph-${n}.json`));
+const { record, state: graphState } = run;
 const board = dir => read(at(dir, 'board.html'));
 
 function repo(files = { 'README.md': 'x\n' }) {
@@ -45,9 +43,9 @@ function repo(files = { 'README.md': 'x\n' }) {
   git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'start');
   return dir;
 }
-const started = (idea = 'A tiny hello page') => {
+const started = (idea = 'A tiny hello page', mode = 'full') => {
   const dir = repo();
-  const out = make(dir, 'start', idea);
+  const out = make(dir, 'start', '--team', mode, idea);
   const name = /^Make run (\S+) started/m.exec(out);
   assert.ok(name, out);
   return { dir, name: name[1], out };
@@ -65,34 +63,46 @@ function planFiles(dir, name, tracks = TRACKS()) {
   write(at(dir, 'make', name, 'tracks.json'), JSON.stringify(tracks));
   for (const t of tracks.tracks) write(at(dir, 'briefs', `${name}-${t.id}.md`), 'Goal: build it\n');
 }
-// The plan graph, run to its end with the test as the planner.
-function planned(tracks, idea) {
-  const r = started(idea);
+// The plan graph, run to its end with the test as the planner. Lean unless a test needs the whole team: fewer steps.
+function planned(tracks, idea, mode = 'lean') {
+  const r = started(idea, mode);
   const { dir, name } = r;
-  const plan = `${name}-plan`;
-  graph(dir, 'next', plan);
-  planFiles(dir, name, tracks);
-  hook(dir, 'SubagentStart', { agent_type: 'jspark-forge:planner', agent_id: 'p1' });
-  write(at(dir, 'state', 'report-plan.json'), JSON.stringify({ tracks_path: `.jspark-forge/make/${name}/tracks.json` }));
-  graph(dir, 'done', plan, 'plan', '--from', '.jspark-forge/state/report-plan.json');
-  graph(dir, 'next', plan);
-  graph(dir, 'gate', plan, 'check-plan');
-  assert.match(graph(dir, 'next', plan), /finished/);
+  const { out } = play(dir, `${name}-plan`, { agent: step => {
+    if (step.id !== 'plan') return null;
+    planFiles(dir, name, tracks);
+    return { tracks_path: `.jspark-forge/make/${name}/tracks.json` };
+  } });
+  assert.match(out.join(''), /finished/);
   return r;
 }
-// The build graph's record as it is when its run has finished (the run itself is the end-to-end test's job).
-function built(dir, name, { open = [], app = {} } = {}) {
+const findingsFile = (dir, name, base) => at(dir, 'make', name, 'findings', `${base}.json`);
+// The findings of a code stage as the run would leave them: the expert files, the merged list and the open list.
+// found: overrides of one reviewer finding each; stateOf: what the last check says of a merged finding.
+function findingsOfRun(dir, name, { found = [], stateOf, verdict } = {}) {
+  const files = {
+    reviewer: expertFile('reviewer', 'code', found.map((over, i) => finding('reviewer', 'code', i + 1, over))),
+    security: expertFile('security', 'code'),
+  };
+  for (const [e, f] of Object.entries(files)) write(findingsFile(dir, name, `code-${e}`), JSON.stringify(f));
+  const code = leadFile('code', files);
+  write(findingsFile(dir, name, 'code'), JSON.stringify(code));
+  fill(dir, name, record(dir, name).team);
+  const open = openFile({ code }, stateOf);
+  if (verdict) open.verdict = verdict;
+  write(findingsFile(dir, name, 'open'), JSON.stringify(open));
+}
+// The build graph's record as it is when its run has finished (the run itself is the end-to-end test's job). app: what
+// the last app step recorded; first: what the app step it replaced recorded.
+function built(dir, name, { app = {}, first = {}, ...found } = {}) {
   const file = at(dir, 'state', `graph-${name}-build.json`);
   const s = json(file);
-  for (const [id, st] of Object.entries(s.steps)) if (st.state !== 'standby') Object.assign(st, { state: 'done', doneAt: Date.now(), minutes: 1, tokens: id === 'review' ? 2000 : 0 });
-  s.steps.review.outputs = { verdict: 'good enough', findings_path: `.jspark-forge/make/${name}/review.md` };
-  write(at(dir, 'make', name, 'review.md'), 'one finding\n');
-  write(at(dir, 'make', name, 'open-findings.md'), open.map(l => `${l}\n`).join(''));
-  s.steps['review-2'].outputs = { open_findings: String(open.length), open_findings_path: `.jspark-forge/make/${name}/open-findings.md` };
-  if (s.graph.steps.find(x => x.id === 'app').kind === 'app') {
-    s.steps.app.app = Object.assign({ pid: 0, port: 4555, url: 'http://127.0.0.1:4555', at: Date.now(), log: '.jspark-forge/state/applog.log',
-      shots: [], note: 'no screenshots: Playwright not found' }, app);
-  }
+  for (const [id, st] of Object.entries(s.steps)) if (st.state !== 'standby') Object.assign(st, { state: 'done', doneAt: Date.now(), minutes: 1, tokens: id === 'code-lead' ? 2000 : 0 });
+  findingsOfRun(dir, name, found);
+  const apps = s.graph.steps.filter(x => x.kind === 'app').map(x => x.id);
+  apps.forEach((id, i) => {
+    s.steps[id].app = Object.assign({ pid: 0, port: 4555, url: 'http://127.0.0.1:4555', at: Date.now(), log: '.jspark-forge/state/applog.log',
+      shots: [], note: 'no screenshots: Playwright not found' }, i === apps.length - 1 ? app : first);
+  });
   s.finished = Date.now();
   fs.writeFileSync(file, JSON.stringify(s));
   fs.rmSync(at(dir, 'state', 'graph-active.json'), { force: true });
@@ -119,10 +129,11 @@ test('an empty folder: git init, an empty first commit, branch make/<name>, the 
   assert.equal(branch(dir), 'make/a-tiny-hello-page');
   assert.equal(git(dir, 'rev-list', '--count', 'HEAD'), '1');
   assert.equal(git(dir, 'ls-files'), '');
+  assert.match(out, /^Team: full \(4 experts read the plan before anything is built\)\.$/m);
   assert.equal(read(at(dir, 'make', 'a-tiny-hello-page', 'idea.md')), 'A tiny hello page\n');
   assert.ok(fs.existsSync(at(dir, 'briefs', 'a-tiny-hello-page-plan.md')));
   assert.equal(fs.existsSync(at(dir, 'briefs', 'a-tiny-hello-page-fix.md')), false);
-  assert.match(read(at(dir, 'graphs', 'a-tiny-hello-page-plan.md')), /- run: node ".*forge\.js" make check a-tiny-hello-page/);
+  assert.match(read(at(dir, 'graphs', 'a-tiny-hello-page-plan.md')), /- run: \{forge\} make check a-tiny-hello-page/);
   assert.equal(graphState(dir, 'a-tiny-hello-page-plan').steps.plan.state, 'waiting');
   assert.match(board(dir), /A tiny hello page/);
 });
@@ -141,7 +152,39 @@ test('no idea: how to give one, and nothing is made', () => {
   const dir = temp();
   assert.match(make(dir, 'start'), /make start <idea>/);
   assert.equal(fs.existsSync(path.join(dir, '.git')), false);
-  assert.match(forge(dir, ['make']).stdout, /^Usage: forge\.js make start\|check\|graph\|status\|finish\|stop/);
+  assert.match(forge(dir, ['make']).stdout, /^Usage: forge\.js make start\|check\|check-findings\|graph\|status\|finish\|stop <name> .*--team full\|lean.*<name> <stage> <expert>/);
+});
+
+test('make start --team lean: the record says lean, the plan graph has plan-security only, the message says so', () => {
+  const { dir, name, out } = started('A tiny hello page', 'lean');
+  assert.match(out, /^Team: lean \(the reviewer and security only\)\.$/m);
+  assert.equal(name, 'a-tiny-hello-page');
+  assert.deepEqual(record(dir, name).team, team.resolve(null, 'lean'));
+  assert.equal(read(at(dir, 'make', name, 'idea.md')), 'A tiny hello page\n');
+  const g = read(at(dir, 'graphs', `${name}-plan.md`));
+  assert.match(g, /## plan-security \(agent\)/);
+  assert.doesNotMatch(g, /plan-(architect|product|database)/);
+  assert.ok(fs.existsSync(at(dir, 'briefs', `${name}-plan-security.md`)));
+  assert.equal(fs.existsSync(at(dir, 'briefs', `${name}-plan-architect.md`)), false);
+});
+
+test('make start --team wizard, or no value: refused, nothing made', () => {
+  for (const args of [['--team', 'wizard', 'A page'], ['--team'], ['--team=lean', 'A page']]) {
+    const dir = repo();
+    assert.equal(make(dir, 'start', ...args), 'The team is full or lean. Example: make start --team lean <idea>\n', args.join(' '));
+    assert.equal(branch(dir), 'main');
+    assert.equal(git(dir, 'branch', '--list', 'make/*'), '');
+    assert.equal(fs.existsSync(at(dir)), false);
+  }
+});
+
+test('make start writes the plan-stage briefs; the plan graph has no path of this machine', () => {
+  const { dir, name } = started();
+  for (const id of ['plan', 'plan-architect', 'plan-security', 'plan-product', 'plan-database', 'plan-lead', 'plan-revise']) {
+    assert.ok(fs.existsSync(at(dir, 'briefs', `${name}-${id}.md`)), id);
+  }
+  assert.doesNotMatch(read(at(dir, 'graphs', `${name}-plan.md`)), /forge\.js/);
+  assert.deepEqual(record(dir, name).team, team.resolve(null, 'full'));
 });
 
 test('uncommitted changes: refused, the files listed, no branch made', () => {
@@ -189,12 +232,14 @@ test('a detached HEAD is refused', () => {
   assert.equal(git(dir, 'branch', '--list', 'make/*'), '');
 });
 
-test('a plugin path too long for a check command is refused before anything changes', () => {
-  const dir = temp();
-  const out = M.start(dir, 'A page', SID, { forgeJs: `C:/${'long/'.repeat(45)}forge.js` });
-  assert.match(out, /plugin folder path is too long/);
-  assert.match(out, /shorter/);
-  assert.equal(fs.existsSync(path.join(dir, '.git')), false);
+test('a plugin path too long for the longest check command is refused before anything changes', () => {
+  for (const [dirs, idea] of [[45, 'A page'], [30, 'A page']]) { // 30: "make check" would still fit, "make check-findings" does not
+    const dir = temp();
+    const out = M.start(dir, idea, SID, { forgeJs: `C:/${'long/'.repeat(dirs)}forge.js` });
+    assert.match(out, /plugin folder path is too long/);
+    assert.match(out, /shorter/);
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false);
+  }
 });
 
 test('the record has idea, runBranch make/<name>, startBranch main, planGraph, state planning', () => {
@@ -261,7 +306,66 @@ test('make check: exit 1 and one line per problem; exit 0 when valid', () => {
   assert.equal(r.stdout, 'The tracks file is valid: 1 track.\n');
 });
 
+test('make check: security switched off is one of the problems, exit 1', () => {
+  const { dir, name } = started();
+  planFiles(dir, name, TRACKS({ experts: { security: { on: false, why: 'a toy' } } }));
+  const r = forge(dir, ['make', 'check', name]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, 'expert "security" cannot be switched off: security, product and lead work on every run.\n');
+});
+
+test('make check-findings: exit 1 with the refusal for a bad file, exit 0 for a good one, by the team of the record', () => {
+  const { dir, name } = started('A tiny hello page', 'lean');
+  const file = findingsFile(dir, name, 'plan-security');
+  write(file, JSON.stringify(expertFile('security', 'plan', [finding('security', 'plan', 1, { verified: false })])));
+  let r = forge(dir, ['make', 'check-findings', name, 'plan', 'security']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, new RegExp(`^Refused: \\.jspark-forge/make/${name}/findings/plan-security\\.json\\n- finding SEC-P1 is high but not proven`));
+  write(file, JSON.stringify(expertFile('security', 'plan')));
+  r = forge(dir, ['make', 'check-findings', name, 'plan', 'security']);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^The findings of security \(plan\) are valid: 0 findings/);
+  r = forge(dir, ['make', 'check-findings', name, 'plan', 'architect']); // off: the record says lean
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, 'architect is not on this run at the plan stage, so there is nothing to check.\n');
+  r = forge(dir, ['make', 'check-findings', 'nope', 'plan', 'security']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^No make run "nope"/);
+});
+
+test('after make graph, check-findings and finish go by the team on record, not by tracks.json as it is now', { skip }, () => {
+  const { dir, name } = planned(undefined, undefined, 'full');
+  make(dir, 'graph', name);
+  write(at(dir, 'make', name, 'tracks.json'), JSON.stringify(TRACKS({ experts: { database: { on: false, why: 'no' } } })));
+  write(findingsFile(dir, name, 'code-database'), JSON.stringify(expertFile('database', 'code', [finding('database', 'code', 1)])));
+  write(findingsFile(dir, name, 'code'), JSON.stringify(leadFile('code', [])));
+  const r = forge(dir, ['make', 'check-findings', name, 'code', 'lead']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /finding DB-C1 of database is in no merged finding/);
+});
+
 // ---------- graph ----------
+test('make graph: the team is on record with who is off and why, and the message names them', { skip }, () => {
+  const tracks = TRACKS({ app: { test: 'node check.js' }, experts: { writer: { on: false, why: 'no docs beyond the README' } } });
+  const { dir, name } = planned(tracks, undefined, 'full');
+  const out = make(dir, 'graph', name);
+  assert.deepEqual(record(dir, name).team, team.resolve(tracks, 'full'));
+  assert.match(out, /^Team: reviewer, security, architect, database, devops, performance, qa, product\.$/m);
+  assert.match(out, /^Not on this run: writer \(no docs beyond the README\); security \(no app\.url: there is nothing running to probe\); ux \(no app\.url: there is no page to look at\); performance \(no app\.url: there is no address to time\)\.$/m);
+  assert.match(make(dir, 'status', name), /^Team: full \(architect, security, product, database, reviewer, devops, performance, qa\)\.$/m);
+});
+
+test('make graph: a lean run keeps the lean team, and a whole team names nobody as left out', { skip }, () => {
+  const lean = planned();
+  const out = make(lean.dir, 'graph', lean.name);
+  assert.match(out, /^Team: reviewer, security\.$/m);
+  assert.match(out, /^Not on this run: architect \(switched off by --team lean\); /m);
+  assert.equal(record(lean.dir, lean.name).team.mode, 'lean');
+  assert.doesNotMatch(read(at(lean.dir, 'graphs', `${lean.name}-build.md`)), /code-architect/);
+  const full = planned(undefined, undefined, 'full');
+  assert.doesNotMatch(make(full.dir, 'graph', full.name), /Not on this run/);
+});
+
 test('make graph refuses before the plan graph is finished', () => {
   const { dir, name } = started();
   planFiles(dir, name);
@@ -274,7 +378,7 @@ test('make graph refuses before the plan graph is finished', () => {
 });
 
 test('make graph commits spec, plan, tracks, briefs and the build graph although .jspark-forge ignores them', { skip }, () => {
-  const { dir, name } = planned();
+  const { dir, name } = planned(undefined, undefined, 'full');
   write(path.join(dir, 'staged.txt'), 'mine\n');
   git(dir, 'add', 'staged.txt');
   const out = make(dir, 'graph', name);
@@ -282,9 +386,13 @@ test('make graph commits spec, plan, tracks, briefs and the build graph although
   assert.match(out, new RegExp(`Next: node ".*forge\\.js" graph next ${name}-build`));
   assert.equal(git(dir, 'log', '-1', '--format=%s'), `Plan for ${name}: spec, plan, tracks, briefs and graphs`);
   const files = git(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').sort();
+  const each = (stage, experts) => experts.concat('lead').map(e => `${stage}-${e}`);
+  const briefs = ['core', 'plan', 'plan-revise', 'fix', 'fix-review', 'fix-live', 'verify',
+    ...Object.entries(team.STAGES).flatMap(([stage, experts]) => each(stage, experts))];
   const forgeFiles = [`make/${name}/spec.md`, `make/${name}/plan.md`, `make/${name}/tracks.json`, `graphs/${name}-build.md`,
-    ...['core', 'plan', 'fix', 'review', 'fix-review', 'review-2'].map(t => `briefs/${name}-${t}.md`)];
+    ...briefs.map(t => `briefs/${name}-${t}.md`)];
   assert.deepEqual(files, forgeFiles.map(f => `.jspark-forge/${f}`).sort());
+  assert.doesNotMatch(read(at(dir, 'graphs', `${name}-build.md`)), /forge\.js/);
   assert.match(git(dir, 'status', '--porcelain'), /staged\.txt/);
   const r = record(dir, name);
   assert.equal(r.state, 'building');
@@ -321,32 +429,57 @@ test('make finish before the build graph finished changes nothing and says what 
   assert.equal(fs.existsSync(at(dir, 'make', name, 'summary.md')), false);
 });
 
-test('make finish: open findings give "done with open findings" and list them; none gives "done"', { skip }, () => {
-  for (const open of [['src/a.js:1 the title is wrong'], []]) {
+test('make finish: a high finding open gives "done with open findings"; all fixed gives "done"; the summary has the team and the counts', { skip }, () => {
+  for (const state of ['open', 'fixed']) {
     const { dir, name } = planned();
     make(dir, 'graph', name);
-    built(dir, name, { open });
+    built(dir, name, { found: [{ title: 'The title is wrong', where: 'src/a.js:1' }], stateOf: () => state, verdict: 'good enough' });
     const out = make(dir, 'finish', name);
     const r = record(dir, name);
-    const state = open.length ? 'done with open findings' : 'done';
-    assert.equal(r.state, state);
+    const end = state === 'open' ? 'done with open findings' : 'done';
+    assert.equal(r.state, end);
     assert.equal(r.verdict, 'good enough');
-    assert.deepEqual(r.openFindings, open);
+    assert.deepEqual(r.openFindings, state === 'open' ? ['[high] C-1 The title is wrong (src/a.js:1)'] : []);
+    assert.deepEqual(r.findings.high, { open: state === 'open' ? 1 : 0, fixed: state === 'open' ? 0 : 1, notVerified: 0 });
+    assert.equal(r.findings.total, 1);
     assert.equal(r.app.url, 'http://127.0.0.1:4555');
     assert.ok(r.endedAt >= r.startedAt);
     const sum = read(at(dir, 'make', name, 'summary.md'));
     assert.ok(out.startsWith(sum), out);
-    assert.match(sum, new RegExp(`Make run ${name}: ${state}\\n`));
+    assert.match(sum, new RegExp(`Make run ${name}: ${end}\\n`));
     assert.match(sum, /http:\/\/127\.0\.0\.1:4555/);
     assert.match(sum, /no screenshots: Playwright not found/);
     assert.match(sum, /One page, no sign-in/);
-    assert.match(sum, /good enough/);
+    assert.match(sum, /\nReview verdict: good enough\n\nTeam \(lean\):\n- security: plan, code, in use\n- reviewer: code\nDid not work:\n/);
+    assert.match(sum, /\nFindings by expert:\n/);
+    if (state === 'open') assert.match(sum, /Findings: 1 in all: 0 fixed, 1 open, 0 not verified\n\nOpen findings:\n- \[high\] C-1 The title is wrong \(src\/a\.js:1\)\n/);
+    else assert.match(sum, /Findings: 1 in all: 1 fixed, 0 open, 0 not verified\n\nOpen findings: none/);
+    for (const text of [sum, JSON.stringify(r)]) assert.doesNotMatch(text, /curl|GET \/notes/); // no proof, no failure text
     assert.match(sum, /2k tokens/);
     assert.match(sum, /board\.html/);
-    if (open.length) assert.match(sum, /- src\/a\.js:1 the title is wrong/); else assert.match(sum, /Open findings: none/);
     assert.match(out, new RegExp(`No GitHub remote, so no pull request\\. The work is on branch make/${name}\\.\\n$`));
-    assert.match(board(dir), open.length ? /Done with open findings/ : />Done</);
+    assert.match(board(dir), state === 'open' ? /Done with open findings/ : />Done</);
   }
+});
+
+test('make finish: without the open list the run is not called done', { skip }, () => {
+  const { dir, name } = planned();
+  make(dir, 'graph', name);
+  built(dir, name);
+  fs.rmSync(findingsFile(dir, name, 'open'));
+  make(dir, 'finish', name);
+  assert.equal(record(dir, name).state, 'done with open findings');
+  assert.match(read(at(dir, 'make', name, 'summary.md')), /The list of open findings could not be read/);
+});
+
+test('make finish: the app in the summary is the one app-final started', { skip }, () => {
+  const { dir, name } = planned();
+  make(dir, 'graph', name);
+  built(dir, name, { first: { url: 'http://127.0.0.1:4111', port: 4111 }, app: { url: 'http://127.0.0.1:4222', port: 4222 } });
+  const out = make(dir, 'finish', name);
+  assert.match(out, /App: not running now \(it was started at http:\/\/127\.0\.0\.1:4222\)/);
+  assert.doesNotMatch(out, /4111/);
+  assert.equal(record(dir, name).app.url, 'http://127.0.0.1:4222');
 });
 
 test('make finish: a project with nothing to start says so', { skip }, () => {
@@ -384,7 +517,8 @@ test('make status: one line per run, and a run in words with its graphs', () => 
   const out = make(dir, 'status', 'a-page');
   assert.match(out, /^Make run a-page: planning\. Idea: A page\n/);
   assert.match(out, /Branch make\/a-page \(from main\)/);
-  assert.match(out, /Build graph a-page-plan: 0 of 2 steps done/);
+  assert.match(out, /^Team: full \(architect, security, product, database\)\.$/m);
+  assert.match(out, /Build graph a-page-plan: 0 of 14 steps done/);
   assert.match(make(dir, 'status', 'nope'), /No make run "nope"/);
 });
 
@@ -404,6 +538,20 @@ test('make stop stops the app and takes the run off the board', { skip }, async 
     assert.equal(r.state, 'done');
     assert.doesNotMatch(board(dir), /A tiny hello page/);
   } finally { A.stop(app.pid); }
+});
+
+test('make stop stops the app of app-final, not the one it replaced', { skip }, async () => {
+  const { dir, name } = planned();
+  make(dir, 'graph', name);
+  const first = await server(dir);
+  let last;
+  try {
+    last = await server(temp());
+    built(dir, name, { first, app: last });
+    assert.match(make(dir, 'stop', name), new RegExp(`The app \\(process ${last.pid}\\) was stopped`));
+    assert.ok(await gone(last.pid), 'the app is still alive');
+    assert.ok(A.alive(first.pid), 'the app that was replaced was touched');
+  } finally { A.stop(first.pid); if (last) A.stop(last.pid); }
 });
 
 test('make stop on a run that is planning stops its graph and says stopped', () => {
@@ -512,19 +660,18 @@ test('a run where nothing changed or failed has no such list', { skip }, () => {
 
 test('free text in summary.md cannot mention a person, load an image or be HTML', { skip }, () => {
   const bad = '@someone ![x](http://e.example/p.png) <img src=x> a`b [y](http://e.example)';
-  const run = planned(TRACKS({ assumptions: [bad] }), `A page ${bad}`);
+  const run = planned(TRACKS({ assumptions: [bad], experts: { writer: { on: false, why: bad } } }), `A page ${bad}`, 'full');
   const { dir, name } = run;
   make(dir, 'graph', name);
-  built(dir, name, { open: [bad], app: { note: bad } });
+  built(dir, name, { found: [{ title: bad }], stateOf: () => 'open', verdict: bad, app: { note: bad } });
   const file = at(dir, 'state', `graph-${name}-build.json`);
   const s = json(file);
   s.steps.tests.note = bad;
   s.steps.tests.flaky = [bad];
-  s.steps.review.outputs.verdict = bad;
   fs.writeFileSync(file, JSON.stringify(s));
   make(dir, 'finish', name);
   const sum = read(at(dir, 'make', name, 'summary.md'));
-  assert.ok(sum.split('@someone').length >= 7, sum);
+  assert.ok(sum.split('@someone').length >= 9, sum);
   for (const line of sum.split('\n')) assert.equal((line.match(/`/g) || []).length % 2, 0, line);
   const outside = sum.replace(/`[^`\n]*`/g, '');
   for (const w of ['@', '![', '](', '<img', '<']) assert.ok(!outside.includes(w), `${w} in: ${outside}`);

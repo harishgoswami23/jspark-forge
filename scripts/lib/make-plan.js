@@ -1,12 +1,14 @@
 'use strict';
 // Make (design 2026-12-25, sections 1 to 3): the run's short name, the checks on the planner's tracks.json, and the
 // two build graphs and fixed briefs written from it. Pure functions: no files, no processes, no clock.
+// The expert team (plan 2026-12-25) is written into both graphs; who works on a run comes from team.js.
 const G = require('./graph');
+const T = require('./team');
 
 const MAX_SLUG = 24;
 const TRACK_ID = /^[a-z][a-z0-9-]{0,29}$/; // so "fix-build-<id>" still fits a step id
 // Track ids whose brief (<name>-<id>.md) or commit field JSPARK Forge uses itself.
-const TAKEN_IDS = new Set(['plan', 'fix', 'review', 'fix-review', 'review-2']);
+const TAKEN_IDS = new Set(['plan', 'fix', 'review', 'fix-review', 'review-2', ...T.takenIds('full')]);
 const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)$/; // Windows cannot make a folder with these names
 const MAX_IDEA = 1000;
 
@@ -78,6 +80,7 @@ function checkTracks(obj, { briefExists }) {
   const err = m => { errs.push(m); };
   if (!isObject(obj)) return ['The tracks file must hold one object with "app", "tracks" and "assumptions".'];
   checkApp(obj.app, err);
+  errs.push(...T.checkExperts(obj.experts));
   if (!Array.isArray(obj.assumptions) || !obj.assumptions.every(a => typeof a === 'string')) err('"assumptions" must be a list of sentences (an empty list when nothing was assumed).');
   const tracks = Array.isArray(obj.tracks) ? obj.tracks : [];
   if (tracks.length < 1 || tracks.length > 6) { err(`"tracks" must be a list of 1 to 6 tracks (it has ${tracks.length}).`); return errs; }
@@ -115,8 +118,29 @@ const briefPath = (name, id) => `.jspark-forge/briefs/${name}-${id}.md`;
 const heading = (id, kind, fields) => [`## ${id} (${kind})`, ...fields.filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`), ''].join('\n');
 const agent = (id, helper, brief, fields = []) => heading(id, 'agent', [['helper', helper], ['brief', brief], ...fields]);
 
+const gate = (id, after, fields) => heading(id, 'gate', [['after', after], ...fields]);
+// A check of a findings file, and the step that goes back to whoever wrote it.
+const checkStep = (name, stage, expert, after) => gate(`check-${after}`, after,
+  [['run', `{forge} make check-findings ${name} ${stage} ${expert}`], ['on_fail', `redo-${after}`], ['fix_rounds', '2']]);
+
+// One stage: every expert, then every check, then the redo steps, then the lead with its check and redo step. The order
+// in the file is the run order where steps are free.
+function stageSteps(out, name, stage, experts, after, leadNeeds) {
+  const ids = experts.map(e => T.stepId(stage, e));
+  const lead = T.stepId(stage, 'lead');
+  experts.forEach((e, i) => out.push(agent(ids[i], e, briefPath(name, ids[i]), [['after', after], ['gives', T.field(stage, e)]])));
+  experts.forEach((e, i) => out.push(checkStep(name, stage, e, ids[i])));
+  experts.forEach((e, i) => out.push(agent(T.redoId(stage, e), e, briefPath(name, ids[i]))));
+  out.push(agent(lead, 'lead', briefPath(name, lead), [['after', experts.map(e => T.checkId(stage, e)).join(', ')],
+    ['needs', leadNeeds], ['gives', T.leadField(stage)]]));
+  out.push(checkStep(name, stage, 'lead', lead));
+  out.push(agent(T.redoId(stage, 'lead'), 'lead', briefPath(name, lead)));
+}
+
 // The text of <name>-build, from a tracks file that checkTracks passed.
-function buildGraph(name, { app, tracks }) {
+function buildGraph(name, checked, { mode = 'full' } = {}) {
+  const { app, tracks } = checked;
+  const { stages } = T.resolve(checked, mode);
   const b = id => `build-${id}`;
   const out = [`# Graph: ${name}-build`, '- max_parallel: 3', ''];
   const groups = new Map();
@@ -131,40 +155,66 @@ function buildGraph(name, { app, tracks }) {
   }
   [...groups.values()].filter(g => g.length > 1).forEach((g, i) => out.push(heading(`tracks-${i + 1}`, 'parallel', [['steps', g.join(', ')]])));
   const all = tracks.map(t => b(t.id)).join(', ');
-  if (app.install) out.push(heading('install', 'gate', [['after', all], ['run', app.install], ['if_file', app.manifest]]));
+  if (app.install) out.push(gate('install', all, [['run', app.install], ['if_file', app.manifest]]));
   const fix = id => agent(id, 'builder', briefPath(name, 'fix'));
-  out.push(heading('tests', 'gate', [['after', app.install ? 'install' : all], ['run', app.test], ['on_fail', 'fix-tests']]), fix('fix-tests'));
-  out.push(agent('review', 'reviewer', briefPath(name, 'review'), [['after', 'tests'], ['gives', 'verdict, findings_path']]));
-  out.push(agent('fix-review', 'builder', briefPath(name, 'fix-review'), [['needs', 'findings_path'], ['gives', 'fix_commit']]));
-  out.push(heading('tests-final', 'gate', [['after', 'fix-review'], ['run', app.test], ['on_fail', 'fix-tests-final']]), fix('fix-tests-final'));
-  out.push(agent('review-2', 'reviewer', briefPath(name, 'review-2'), [['after', 'tests-final'], ['needs', 'findings_path'], ['gives', 'open_findings, open_findings_path']]));
-  out.push(app.start
-    ? heading('app', 'app', [['after', 'review-2'], ['start', app.start], ['url', app.url], ['shots', '/'], ['on_fail', 'fix-app']])
-    : heading('app', 'gate', [['after', 'review-2'], ['run', app.test], ['on_fail', 'fix-app']]), fix('fix-app'));
+  const tests = (id, after) => out.push(gate(id, after, [['run', app.test], ['on_fail', `fix-${id}`]]), fix(`fix-${id}`));
+  // The app is started when there is an address; else the step is the test command once more.
+  const start = (id, after, replaces) => out.push(app.start
+    ? heading(id, 'app', [['after', after], ['start', app.start], ['url', app.url], ['shots', '/'], ['replaces', replaces], ['on_fail', `fix-${id}`]])
+    : gate(id, after, [['run', app.test], ['on_fail', `fix-${id}`]]), fix(`fix-${id}`));
+  const fixList = (id, after, needs, gives) => out.push(agent(id, 'builder', briefPath(name, id), [['after', after], ['needs', needs], ['gives', gives]]));
+
+  tests('tests', app.install ? 'install' : all);
+  const code = T.leadField('code');
+  stageSteps(out, name, 'code', stages.code, 'tests');
+  fixList('fix-review', T.checkId('code', 'lead'), code, 'fix_commit');
+  tests('tests-final', 'fix-review');
+  start('app', 'tests-final');
+  let last = 'app';
+  const lists = [code];
+  if (stages.live.length) {
+    const live = T.leadField('live');
+    lists.push(live);
+    stageSteps(out, name, 'live', stages.live, 'app', code);
+    fixList('fix-live', T.checkId('live', 'lead'), lists.join(', '), 'live_fix_commit');
+    tests('tests-last', 'fix-live');
+    last = 'tests-last';
+    if (app.url) { start('app-final', last, 'app'); last = 'app-final'; }
+  }
+  out.push(agent('verify', 'lead', briefPath(name, 'verify'), [['after', last], ['needs', lists.join(', ')], ['gives', 'open_findings_path']]));
+  out.push(checkStep(name, 'verify', 'lead', 'verify'), agent('redo-verify', 'lead', briefPath(name, 'verify')));
   return out.join('\n');
 }
 
-// The text of <name>-plan. checkCommand: the command that exits 1 while tracks.json has a problem.
-function planGraph(name, checkCommand) {
+// The text of <name>-plan. checkCommand: the command that exits 1 while tracks.json has a problem. The plan stage is
+// fixed before the planner writes anything, so only the mode decides who reads the plan.
+function planGraph(name, checkCommand, { mode = 'full' } = {}) {
   const brief = briefPath(name, 'plan');
-  return [`# Graph: ${name}-plan`, '',
+  const revise = briefPath(name, 'plan-revise');
+  const out = [`# Graph: ${name}-plan`, '- max_parallel: 3', '',
     agent('plan', 'planner', brief, [['gives', 'tracks_path']]),
-    heading('check-plan', 'gate', [['after', 'plan'], ['run', checkCommand], ['on_fail', 'fix-plan'], ['fix_rounds', '2']]),
-    agent('fix-plan', 'planner', brief)].join('\n');
+    gate('check-plan', 'plan', [['run', checkCommand], ['on_fail', 'fix-plan'], ['fix_rounds', '2']]),
+    agent('fix-plan', 'planner', brief)];
+  stageSteps(out, name, 'plan', T.resolve(null, mode).stages.plan, 'check-plan');
+  out.push(agent('plan-revise', 'planner', revise, [['after', T.checkId('plan', 'lead')], ['needs', T.leadField('plan')], ['gives', 'plan_revise_path']]),
+    gate('check-plan-2', 'plan-revise', [['run', `{forge} make check ${name}`], ['on_fail', 'fix-plan-2'], ['fix_rounds', '2']]),
+    agent('fix-plan-2', 'planner', revise));
+  return out.join('\n');
 }
 
 // A brief in the shape of templates/brief.md; a list value becomes indented lines under its field.
 const brief = fields => fields.filter(([, v]) => v).map(([k, v]) => `${k}: ${[].concat(v).join('\n  ')}`).concat('').join('\n');
 
-// The five briefs JSPARK Forge writes itself. tracks: the checked tracks.json, not there yet when planning starts.
-function briefs(name, idea, tracks) {
+// The briefs JSPARK Forge writes itself. Without tracks (planning has not started): the plan brief and the plan stage's.
+// With the checked tracks.json: the fix briefs and those of the code and live stages and the last check.
+function briefs(name, idea, { tracks, mode = 'full' } = {}) {
   const at = `.jspark-forge/make/${name}`;
   // One line, so nothing in the idea can pass for a field of the brief.
   const said = String(idea || '').replace(/[\s\x00-\x1f]+/g, ' ').trim().slice(0, MAX_IDEA);
-  const source = tracks ? [...new Set(tracks.tracks.flatMap(t => t.can_change))].join(', ') : "the project's source and test files";
+  const source = tracks ? [...new Set(tracks.tracks.flatMap(t => t.can_change))].join(', ') : '';
   const records = '.jspark-forge/** (the record of the run)';
   const read = `read ${at}/spec.md and ${at}/plan.md`;
-  return {
+  if (!tracks) return {
     [`${name}-plan.md`]: brief([
       ['Goal', `plan this idea so that builders can build it without asking anything: ${said}`],
       ['CAN change', `${at}/**, .jspark-forge/briefs/${name}-*.md`],
@@ -173,7 +223,9 @@ function briefs(name, idea, tracks) {
         `these are written. ${at}/spec.md: what is built and for whom, with a section Assumptions (one line each: what`,
         `was assumed and why). ${at}/plan.md: the tasks, grouped into tracks. ${at}/tracks.json:`,
         '{"app":{"install":"...","manifest":"package.json","test":"...","start":"...","url":"http://localhost:3000"},',
-        ' "tracks":[{"id":"core","title":"...","can_change":["src/core/**"],"after":[]}],"assumptions":["..."]}',
+        ' "tracks":[{"id":"core","title":"...","can_change":["src/core/**"],"after":[]}],"assumptions":["..."],',
+        ' "experts":{"database":{"on":false,"why":"nothing is stored"}}}',
+        'Switch an expert off only with a reason; security and product cannot be switched off.',
         '1 to 6 tracks. Tracks that can run at the same time must not share a folder; otherwise give one an "after".',
         'install, test and start are one simple command each. Leave out start and url when there is nothing to start.',
         `One brief per track, .jspark-forge/briefs/${name}-<track id>.md, with the fields Goal, CAN change, CANNOT change,`,
@@ -188,6 +240,21 @@ function briefs(name, idea, tracks) {
       ['Stop', 'when the files are written and agree with each other; if told what is wrong with them, fix that and stop'],
       ['Outputs', 'tracks_path'],
     ]),
+    ...T.planBriefs(name, mode),
+  };
+  const team = T.resolve(tracks, mode);
+  // A fix brief: every finding of one merged list.
+  const fixes = (goal, setup, gives) => brief([
+    ['Goal', goal],
+    ['CAN change', source],
+    ['CANNOT change', records],
+    ['Done', `every finding is fixed, or your report says for which id why not; the tests pass; the fixes are committed; ${gives} is the last commit (the current one when there was nothing to fix). Fix only what the list names, with the smallest change that removes each failure; add no feature`],
+    ['Setup', `${setup}. You may read .jspark-forge/make/${name}/spec.md and plan.md to understand a finding`],
+    ['Stop', 'after one pass over the findings'],
+    ['Outputs', gives],
+  ]);
+  const order = field => `read the list named in your inputs (${field}): fix its findings in the order its "order" gives, high first`;
+  return {
     [`${name}-fix.md`]: brief([
       ['Goal', 'make the failing check pass (the tests, or the app starting and answering).'],
       ['CAN change', source],
@@ -196,41 +263,12 @@ function briefs(name, idea, tracks) {
       ['Setup', `${read}, then the failing output you were given.`],
       ['Stop', 'when it passes, or after 2 tries; then report what still fails'],
     ]),
-    [`${name}-review.md`]: brief([
-      ['Goal', 'review what was built against the spec: wrong or missing behaviour, security, and tests that prove nothing.'],
-      ['CAN change', `${at}/review.md`],
-      ['CANNOT change', 'every other file'],
-      ['Done', [
-        `${at}/review.md holds every finding, each with its file and line and what to do. verdict is one short line;`,
-        `findings_path is ${at}/review.md. If you cannot write files, return the full text of review.md in your report:`,
-        'the session that sent you saves it before it reports the step.',
-      ]],
-      ['Setup', `${read}, then the code and its history.`],
-      ['Stop', 'after one full pass'],
-      ['Outputs', 'verdict, findings_path'],
-    ]),
-    [`${name}-fix-review.md`]: brief([
-      ['Goal', 'fix the findings of the review.'],
-      ['CAN change', source],
-      ['CANNOT change', records],
-      ['Done', 'every finding is fixed, or your report says why not; the tests pass; the fixes are committed. fix_commit is the last commit (the current one when there was nothing to fix).'],
-      ['Setup', `${read}, then the findings file named in your inputs.`],
-      ['Stop', 'after one pass over the findings'],
-      ['Outputs', 'fix_commit'],
-    ]),
-    [`${name}-review-2.md`]: brief([
-      ['Goal', 'check only whether the findings of the review were fixed.'],
-      ['CAN change', `${at}/open-findings.md`],
-      ['CANNOT change', 'every other file'],
-      ['Done', [
-        `${at}/open-findings.md holds one line per finding still open, and is an empty file when none. open_findings is`,
-        `the number of lines; open_findings_path is ${at}/open-findings.md. If you cannot write files, return the text of`,
-        'the file in your report: the session that sent you saves it before it reports the step.',
-      ]],
-      ['Setup', 'read the findings file named in your inputs, then the code.'],
-      ['Stop', 'after one pass over the findings'],
-      ['Outputs', 'open_findings, open_findings_path'],
-    ]),
+    [`${name}-fix-review.md`]: fixes('fix the findings of the code stage.', order('code_findings_path'), 'fix_commit'),
+    ...(team.stages.live.length && {
+      [`${name}-fix-live.md`]: fixes('fix the findings made while what was built was used.',
+        `${order('live_findings_path')}, and every code finding its "still_open" names (read them in code_findings_path)`, 'live_fix_commit'),
+    }),
+    ...T.buildBriefs(name, team, { url: tracks.app.url }),
   };
 }
 
