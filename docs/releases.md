@@ -30,6 +30,7 @@ that date; **[spike]** depends on a spike. Spike results override review decisio
 | v0.7.0 | Better gates for build graphs: checks before a long run starts, results without reading logs, retry only what failed, flaky named, progress and cost as it goes | ~3 hours |
 | v0.8.0 | Build graphs that keep going while you are away: approve a human step ahead of time, a trust message that is never lost in silence, a second graph while the first waits for you; six smaller fixes | ~3 hours |
 | v0.8.1 | `TRUST GRAPH` takes several graph names in one message; all or nothing | ~1 hour |
+| v0.9.0 | Nothing waits for a person: approvals are a setting, off by default; the record guard never asks (issue #18) | ~1 day |
 | Later, only if asked | Security review prompts (incl. council mode), `/capacity`, dashboard (incl. git view), `/jspark-forge:review`, migration mode, customer edition, secrets by name, limit handover (spec 5.6–5.8a, 5.12, 5.13) | not estimated |
 | **Total to v0.3** | | ~4–4½ weeks of build after v0.1.1, plus ~2 weeks of feedback, **soft** (v0.4 ~1½–2 weeks more, only if asked) |
 
@@ -589,3 +590,25 @@ trusted and the answer gives the exact text for the rest. Trust is still never g
 counts only as the person's own typed, whole message.
 
 **Not checked.** The tests that drive a real Claude Code session (`tests/integration/`) were not run.
+
+---
+
+## v0.9.0: Nothing waits for you
+
+**Status: released 2026-12-25.** Details: [`release-notes/v0.9.0.md`](release-notes/v0.9.0.md); changelog Rev 23 and 24.
+
+**Why [owner, 2026-12-25].** An unattended session was held about 6.5 hours by one approval window (issue #18). The
+owner then said: "i dont need these approvals in forge, everything must be automated ... we are becoming the
+bottleneck", chose to remove all four waits, and for dangerous commands chose "allow most, keep the worst".
+
+**What.** Approvals are a setting, off by default. Off: force push to main, `rm -rf` outside the project and a write
+to a production database are refused at once with the safer way; every other block that needed a typed `CONFIRM` is
+allowed and logged; a build graph starts without `TRUST GRAPH` and passes its human steps, recorded as not approved
+by anyone. `- approvals: on` in a `rules.md` brings the waits back. The `forge-state` record guard decides by itself
+in both modes.
+
+**Costs, stated.** A mistake with an allowed command is not stopped; a release step in a graph runs without a yes;
+guest mode only logs; a check weakened by editing a graph mid-run is recorded, not prevented.
+
+**Not checked.** The tests that drive a real Claude Code session (`tests/integration/`) were not run. The fixes made
+after the independent review were not reviewed a second time.
