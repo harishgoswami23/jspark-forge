@@ -27,7 +27,7 @@ const teamPart = () => part(make(), '**The team.**', /\n\*\*New in graph files\.
 const specMake = () => part(read('docs', 'spec.md'), '### 5.10a Make', /\n### /);
 const specTeam = () => part(specMake(), '**The expert team.**', /\n\*\*Before a run\.\*\*/);
 const rev27 = () => part(read('docs', 'changelog.md'), '### Rev 27: the expert team, ten helpers that judge a make run (2026-12-25)', /\n### /);
-const notes = () => part(read('docs', 'release-notes', 'next.md'), '## The expert team', /\n## /);
+const notes = () => part(read('docs', 'release-notes', 'v0.10.0.md'), '## The expert team', /\n## /);
 
 const NEW_PARTS = { 'README helpers': helpers, 'README team': teamPart, 'spec team': specTeam, 'Rev 27': rev27, 'release notes': notes };
 

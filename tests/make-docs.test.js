@@ -36,8 +36,8 @@ test('the spec has 5.10a for make and the changelog has Rev 26', () => {
 });
 
 test('the next release notes say they are not released and name what is new', () => {
-  const s = read('docs', 'release-notes', 'next.md');
-  assert.ok(s.startsWith('# Next release (not released yet)\n'));
+  const s = read('docs', 'release-notes', 'v0.10.0.md');
+  assert.ok(s.startsWith('# JSPARK Forge v0.10.0\n'));
   for (const w of [/\bmake\b/, /worktree/, /on_fail/, /`app`/, /board/]) assert.match(s, w);
 });
 
@@ -49,7 +49,7 @@ test('the docs say what a second run needs, how far the record guard goes and th
   const make = flat(spec.slice(spec.indexOf('\n### 5.10a Make')));
   for (const s of [readme, make]) assert.match(s, /text check.*cannot read clearly is refused/);
   assert.ok(read('docs', 'superpowers', 'specs', '2026-12-25-make-design.md').includes('forge.js make start|check|graph|status|finish|stop <name>'));
-  const notes = read('docs', 'release-notes', 'next.md').split('\n').find(l => l.includes('older graph file'));
+  const notes = read('docs', 'release-notes', 'v0.10.0.md').split('\n').find(l => l.includes('older graph file'));
   assert.ok(notes, 'the line about older graph files');
   for (const w of ['on_fail', 'if_file', 'install', 'manifest', 'fix_rounds', 'worktree']) assert.ok(notes.includes(w), w);
 });
