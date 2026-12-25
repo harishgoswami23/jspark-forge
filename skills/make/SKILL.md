@@ -67,6 +67,13 @@ stop.
    - that the app keeps running and holds its port until
      `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" make stop <name>`.
 
+If a report is refused with "the main copy has changes that are not committed", tell the user which files and whose
+they seem to be; never discard them. Commit them on the run branch only when they are plainly this run's own work,
+then report the step again.
+
+If `make stop` says a process "could not be confirmed" as the app, do not end it yourself: tell the user its number
+and the address.
+
 If a run stops (a step failed and no fix round is left), do not call it done and do not run `make finish`: tell the
 user which step failed, why, and which working copy was kept. To go on, run `graph rerun <name>-build <step>` (it hands
 the step out again in the same working copy); to see where things stand,

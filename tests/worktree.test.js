@@ -336,3 +336,37 @@ test('a project in a subfolder: create gives the project folder inside the copy,
   git(wt.path, 'rm', '-rq', 'app/.jspark-forge'); git(wt.path, 'commit', '-qm', 'undo');
   assert.equal(W.accept(dir, wt, 'make/x').kind, 'main-dirty');
 });
+
+// Second review 2026-12-25: briefs and the tracks file are what later steps run from, like the graph files.
+test('a commit range that changes a brief or the tracks file is refused (touches-graphs)', () => {
+  for (const f of ['.jspark-forge/briefs/x-review.md', '.jspark-forge/make/x/tracks.json']) {
+    const dir = repo();
+    const wt = copy(dir);
+    fs.mkdirSync(path.dirname(path.join(wt.path, f)), { recursive: true });
+    write(wt.path, f, 'changed\n');
+    commit(wt.path, 'b.txt', 'b\n');
+    const before = head(dir);
+    const r = W.accept(dir, wt, 'make/x');
+    assert.equal(r.kind, 'touches-graphs', f);
+    assert.deepEqual(r.files, [f]);
+    assert.equal(r.reason, `the builder changed a brief or tracks file of the build; a builder never changes those: ${f}`);
+    assert.equal(head(dir), before);
+  }
+});
+
+test('the accept lock: one left empty, or by a process that is gone, is taken over and removed', () => {
+  for (const [text, ageMs] of [['', 10000], ['2147483646', 0]]) {
+    const dir = repo();
+    const wt = copy(dir);
+    commit(wt.path, 'b.txt', 'b\n');
+    const lock = path.join(dir, '.git', 'forge-accept.lock');
+    fs.writeFileSync(lock, text);
+    const then = new Date(Date.now() - ageMs);
+    fs.utimesSync(lock, then, then);
+    const began = Date.now();
+    const r = W.accept(dir, wt, 'make/x');
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(Date.now() - began < 20000, 'it waited for the lock');
+    assert.deepEqual(fs.readdirSync(path.join(dir, '.git')).filter(f => f.startsWith('forge-accept')), []);
+  }
+});

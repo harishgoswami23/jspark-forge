@@ -467,7 +467,9 @@ test('a live process that is not the app is reported as not running and is not s
     assert.deepEqual(M.running(dir), []);
     assert.doesNotMatch(hook(dir, 'SessionStart', {}).stdout, /is still running/);
     assert.match(board(dir), /The app is not running/);
-    assert.match(make(dir, 'stop', name), /No app of this run is running\./);
+    const stopped = make(dir, 'stop', name);
+    assert.match(stopped, new RegExp(`Process ${other.pid} is recorded as this run's app but could not be confirmed as it, so it was not stopped\\. If http:\\S+ still answers, end that process yourself\\.`));
+    assert.doesNotMatch(stopped, /No app of this run is running/);
     assert.ok(A.alive(other.pid), 'the unrelated process was killed');
   } finally { A.stop(other.pid); try { other.kill(); } catch { /* gone */ } }
 });
@@ -552,4 +554,9 @@ test('a start branch with a character a command cannot safely hold: no pull requ
   assert.ok(out.includes(`\ngit push -u origin make/${name}\n`), out);
   assert.doesNotMatch(out, /gh pr create/);
   assert.match(out, /No pull request command: the name of the start branch holds a character other than letters, digits and \. _ \/ -/);
+});
+
+test('summary.md: a bare address in free text does not become a link', () => {
+  for (const s of ['see http://e.example/track', 'www.e.example', 'ftp://e.example/x']) assert.equal(M.md(s), `\`${s}\``, s);
+  assert.equal(M.md('src/a.js:1 off by one'), 'src/a.js:1 off by one');
 });

@@ -34,11 +34,12 @@ function startedAt(pid) {
 }
 
 // Whether the process in a record ({ pid, at }) is still the app: process numbers are used again, so a live number is
-// not enough. The app is started at most about two minutes before it is recorded.
+// not enough. `at` is the moment just before the app was started (graph-run app()); records are also written by hand
+// in tests and by older code at the end of the step, so a start up to five minutes before `at` still counts.
 function owns(app) {
   if (!app || !Number.isFinite(app.at) || !alive(app.pid)) return false;
   const started = startedAt(app.pid);
-  return started !== null && started >= app.at - 5 * 60000 && started <= app.at + 5000;
+  return started !== null && started >= app.at - 5 * 60000 && started <= app.at + 30000;
 }
 
 // owns() with its answer kept in a file for a minute, for the places that only show "running" and are asked often

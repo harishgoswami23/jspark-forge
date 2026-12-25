@@ -400,3 +400,17 @@ test('a recorded process that is not the earlier app any more is not stopped, an
   assert.match(out, /^An earlier app of this step is recorded but its process is not that app any more; nothing was stopped\.\nStep app passed/);
   assert.ok(A.alive(other.pid));
 });
+
+// Second review 2026-12-25: the record's time is when the app was started, not when the step ended (screenshots can
+// take minutes), so the process is still known as the app afterwards.
+test('the app record carries the time the app was started, and the process is owned after slow screenshots', { skip }, async t => {
+  const { dir } = await appProject(t, { extra: '- shots: /\n' });
+  cli(dir, 'next', 'g');
+  const before = Date.now();
+  const out = await inProcess(dir, { shots: async () => { await new Promise(r => setTimeout(r, 1500)); return { files: [], note: '' }; } });
+  assert.match(out, /^Step app passed/);
+  const s = st(dir).steps.app;
+  assert.ok(s.app.at >= before && s.app.at <= s.doneAt - 1500, `at ${s.app.at}, done ${s.doneAt}`);
+  assert.equal(A.owns(s.app), true);
+  assert.equal(A.owns({ pid: s.app.pid, at: s.app.at - 6 * 60000 }), false);
+});

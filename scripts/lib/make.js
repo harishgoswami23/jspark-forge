@@ -279,8 +279,8 @@ function cost(graphs) {
 }
 
 // Free text from the record, for summary.md, which becomes a pull request's body: in a code span nobody is mentioned
-// and no image, link or HTML works. A line with none of the characters for those stays as it is.
-const md = v => { const s = oneLine(v); return /[`@<\[\]!#&]/.test(s) ? `\`${s.replace(/`/g, "'")}\`` : s; };
+// and no image, link, bare address or HTML works. A line with none of the characters for those stays as it is.
+const md = v => { const s = oneLine(v); return /[`@<\[\]!#&]|:\/\/|www\./i.test(s) ? `\`${s.replace(/`/g, "'")}\`` : s; };
 const items = (title, list, none) => (list.length ? `${title}:\n${list.map(x => `- ${x}`).join('\n')}` : `${title}: ${none}`);
 
 function summaryText(rec, a, { noApp, shotNote, skipped, changes, total }) {
@@ -387,6 +387,9 @@ function stop(dir, name, sid) {
     for (let i = 0; i < 50 && app.alive(a.pid); i++) sleep(100);
     said.push(app.alive(a.pid) ? `The app (process ${a.pid}) could not be stopped: end that process yourself.\n`
       : `The app (process ${a.pid}) was stopped.\n`);
+  } else if (a && app.alive(a.pid)) {
+    said.push(`Process ${a.pid} is recorded as this run's app but could not be confirmed as it, so it was not stopped. ` +
+      `If ${a.url} still answers, end that process yourself.\n`);
   } else said.push('No app of this run is running.\n');
   if (!/^done/.test(rec.state)) { rec.state = 'stopped'; rec.endedAt = rec.endedAt || Date.now(); }
   rec.closed = true;
@@ -402,4 +405,4 @@ function running(dir) {
     .map(([n, a]) => `The app of make run ${n} is still running at ${a.url} (process ${a.pid}). Stop it: ${cmd(`make stop ${n}`)}`);
 }
 
-module.exports = { start, check, graph, status, finish, stop, running };
+module.exports = { start, check, graph, status, finish, stop, running, md };

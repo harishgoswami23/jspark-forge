@@ -120,24 +120,51 @@ function install(wtPath, cmd, manifest, { shell, log, timeoutMs = 180000 } = {})
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 // One take-over at a time: while one moves the run branch, the main copy's files look like changes to another.
+// The lock is a file holding its owner's process number. It is linked into place whole, so it is never seen empty
+// (where links do not work it is made the old way, and an empty one counts as left behind after 5 s).
+const LOCK_WAIT_MS = 120000;
+const LOCK_OLD_MS = 100000; // under the wait, so a waiter takes a lock over before it gives up
+function takeLock(file, mine) {
+  try { fs.linkSync(mine, file); return true; } catch (e) {
+    if (e.code === 'EEXIST') return false;
+    if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(e.code)) throw e;
+  }
+  try { fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch (e) {
+    if (e.code === 'EEXIST' || e.code === 'EPERM') return false;
+    throw e;
+  }
+}
+// A lock left by a report that was killed is moved aside under a name of its own first: two waiters cannot both
+// remove it, and one that moved a lock made meanwhile puts it back.
+function clearStale(file) {
+  let text; let age;
+  try { text = fs.readFileSync(file, 'utf8'); age = Date.now() - fs.statSync(file).mtimeMs; } catch { return; }
+  const pid = Number(text);
+  const left = pid > 0 ? !alive(pid) : age > 5000;
+  if (!left && age <= LOCK_OLD_MS) return;
+  const aside = `${file}.old.${process.pid}.${Date.now()}`;
+  try { fs.renameSync(file, aside); } catch { return; }
+  let moved = null;
+  try { moved = fs.readFileSync(aside, 'utf8'); } catch { /* gone */ }
+  if (moved !== text) { try { fs.linkSync(aside, file); } catch { /* another lock is there already */ } }
+  try { fs.unlinkSync(aside); } catch { /* gone */ }
+}
 function oneAtATime(dir, fn) {
   const file = path.resolve(dir, git(dir, 'rev-parse', '--git-path', 'forge-accept.lock').out || '.git/forge-accept.lock');
-  const until = Date.now() + 120000;
-  let fd = null;
-  while (fd === null) {
-    try { fd = fs.openSync(file, 'wx'); } catch (e) {
-      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
-      try { // a lock left by a report that was killed
-        const pid = Number(fs.readFileSync(file, 'utf8'));
-        if ((pid > 0 && !alive(pid)) || Date.now() - fs.statSync(file).mtimeMs > 300000) fs.unlinkSync(file);
-      } catch { /* gone */ }
+  const mine = `${file}.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(mine, String(process.pid));
+  try {
+    const until = Date.now() + LOCK_WAIT_MS;
+    while (!takeLock(file, mine)) {
+      clearStale(file);
       if (Date.now() >= until) throw new Error('another report is still being taken over; report again');
       sleep(50);
     }
-  }
-  try { fs.writeSync(fd, String(process.pid)); return fn(); } finally {
-    try { fs.closeSync(fd); fs.unlinkSync(file); } catch { /* gone */ }
-  }
+    try { return fn(); } finally {
+      // Only its own lock: one held past LOCK_OLD_MS may have been taken over.
+      try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.unlinkSync(file); } catch { /* gone */ }
+    }
+  } finally { try { fs.unlinkSync(mine); } catch { /* gone */ } }
 }
 const named = files => files.slice(0, 10).join(', ');
 
@@ -189,8 +216,12 @@ function accept(dir, wt, runBranch) {
       // The gate commands live in the graph files: a change to them never comes in with a builder's work.
       const changed = git(wt.path, 'diff', '--name-only', '--no-renames', tip, head);
       if (!changed.ok) return no('git', `what ${wt.branch} changes could not be read: ${said(changed)}`);
-      const graphs = lines(changed.out).filter(f => f.toLowerCase().startsWith(`${own}graphs/`.toLowerCase()));
+      // So do the briefs later steps are handed, and the tracks file the build graph is written from.
+      const under = (f, sub) => f.toLowerCase().startsWith(`${own}${sub}`.toLowerCase());
+      const graphs = lines(changed.out).filter(f => under(f, 'graphs/'));
       if (graphs.length) return no('touches-graphs', `the builder changed a build graph file; a builder never changes those: ${named(graphs)}`, graphs);
+      const briefs = lines(changed.out).filter(f => under(f, 'briefs/') || (under(f, 'make/') && /\/tracks\.json$/i.test(f)));
+      if (briefs.length) return no('touches-graphs', `the builder changed a brief or tracks file of the build; a builder never changes those: ${named(briefs)}`, briefs);
       last = git(dir, '-c', 'merge.autoStash=false', 'merge', '--ff-only', wt.branch);
       if (last.ok) return { ok: true, head, rebased };
       // Go round again only when something else moved meanwhile: the run branch, or a lock another git holds.

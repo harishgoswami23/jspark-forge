@@ -619,8 +619,8 @@ function costLine(g, s) {
 
 const appCmd = (n, id) => `node "${FORGE_JS}" graph app ${n} ${id}`;
 // A working copy goes to a fix step for a changed graph file or for a rebase conflict (the rebase was undone).
-const fixHow = (reason, branch) => (/^the builder changed a build graph file/.test(reason)
-  ? `Put the build graph files back as they are on ${branch}, commit, and report`
+const fixHow = (reason, branch) => (/^the builder changed a (build graph file|brief or tracks file)/.test(reason)
+  ? `Put ${/^the builder changed a build graph file/.test(reason) ? 'the build graph files' : 'those files'} back as they are on ${branch}, commit, and report`
   : `The rebase was undone; rebase onto ${branch} there, resolve the conflicts in the named files, and report`);
 // What a fix step's hand-out adds: which failure it is for, where to read about it, and where to work.
 function fixNote(s, st) {
@@ -1397,6 +1397,7 @@ async function app(dir, n, id, sid, opts = {}) {
     }
     const log = path.join(paths.forgeDir(dir), 'state', `applog-${n}-${id}.log`);
     const logShown = paths.display(dir, log);
+    const began = Date.now(); // the record's time: owns() compares it with the process's own start
     const r = await (opts.start || A.start)({ dir, cmd: x.start, url: x.url, log, shell: gateShell() });
     const outDir = path.join(paths.repoForgeDir(dir), 'make', n.replace(/-build$/, ''), 'shots');
     const pics = r.ok ? await (opts.shots || A.shots)({ dir, url: x.url, paths: x.shots, outDir }) : { files: [], note: '' };
@@ -1408,7 +1409,7 @@ async function app(dir, n, id, sid, opts = {}) {
       if (r.ok) {
         st.state = 'done'; st.doneAt = Date.now(); delete st.reason;
         st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
-        st.app = { pid: r.pid, port: r.port, url: x.url, at: st.doneAt, log: logShown, shots: shown, note: pics.note };
+        st.app = { pid: r.pid, port: r.port, url: x.url, at: began, log: logShown, shots: shown, note: pics.note };
         const pictures = [shown.length ? `Screenshots: ${shown.join(', ')}.` : '', pics.note ? `${pics.note}.` : ''].filter(Boolean).join(' ');
         return `${lbl(id, 'app')} passed: ${x.url} answers (status ${r.status}). The app is left running (process ${r.pid}). ${pictures || 'No screenshots.'} Now run: node "${FORGE_JS}" graph next ${n}\n`;
       }
