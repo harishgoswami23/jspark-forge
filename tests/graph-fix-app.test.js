@@ -167,7 +167,7 @@ test('a rebase conflict with on_fail: the fix step gets the working copy; when i
   const hand = cli(dir, 'next', 'g');
   assert.match(hand, /Step fix-build-core \(agent\): use the Agent tool/);
   assert.match(hand, /This is fix round 1 of 2 for step build-core, which failed: the rebase onto main stopped on: a\.txt\./);
-  assert.match(hand, /Work in its working copy: \S.*worktrees\/g-build-core\. Finish the rebase onto main there and commit/);
+  assert.match(hand, /Work in its working copy: \S.*worktrees\/g-build-core\. The rebase was undone; rebase onto main there, resolve the conflicts in the named files, and report; do not push or merge\./);
   // A new session does not count the waiting step as cut off.
   assert.doesNotMatch(spawnSync(process.execPath, [FORGE, 'graph', 'takeover', 'g'], { cwd: dir, encoding: 'utf8', env: env(dir, '', { CLAUDE_CODE_SESSION_ID: 'fa-2' }) }).stdout, /Interrupted[^\n]*build-core, /);
   assert.equal(st(dir).steps['build-core'].state, 'running');
@@ -349,4 +349,54 @@ test('graph app is refused for another session, another kind, and a step that wa
   assert.match(cli(dir, 'app', 'g', 'nope'), /has no step "nope"/);
   cli(dir, 'next', 'g');
   assert.match(await G.app(dir, 'g', 'app', 'other', {}), /being run by another session/);
+});
+
+test('a builder commit that changes a build graph file goes to the fix step; restored, the step is accepted', () => {
+  const dir = project(COPY);
+  cli(dir, 'start', 'g'); cli(dir, 'next', 'g'); helper(dir);
+  const copy = wtDir(dir, 'build-core');
+  write(path.join(copy, '.jspark-forge', 'graphs', 'g.md'), '# changed\n');
+  git(copy, 'add', '-f', '.jspark-forge/graphs/g.md'); git(copy, 'commit', '-qm', 'graph');
+  const sha = commit(copy, { 'core.txt': 'core\n' });
+  const out = report(dir, 'build-core', { core_commit: sha });
+  assert.match(out, /^Step build-core \(agent\) failed: the builder changed a build graph file; a builder never changes those: .*Not stopped: fix round 1 of 2 goes to fix-build-core\./);
+  const hand = cli(dir, 'next', 'g');
+  assert.match(hand, /Work in its working copy: \S.*worktrees\/g-build-core\. Put the build graph files back as they are on main, commit, and report; do not push or merge\./);
+  assert.doesNotMatch(hand, /rebase/);
+  helper(dir, 'a2');
+  git(copy, 'rm', '-q', '.jspark-forge/graphs/g.md'); git(copy, 'commit', '-qm', 'undo');
+  assert.match(report(dir, 'fix-build-core'), /build-core is done too/);
+});
+
+test('approvals on: on_fail, fix_rounds and manifest are part of what TRUST GRAPH covers', () => {
+  const base = '# Graph: g\n## build-core (agent)\n- helper: builder\n- worktree: yes\n- gives: core_commit\n- install: npm install\n- manifest: package.json\n' +
+    '## check (gate)\n- run: node -v\n\n' + fixStep('mend') + '## app (app)\n- after: check\n- start: npm start\n- url: http://localhost:3999\n';
+  const failing = base.replace('- run: node -v\n', '- run: node -v\n- on_fail: mend\n');
+  const changes = [[base, failing], [failing, failing.replace('- on_fail: mend\n', '- on_fail: mend\n- fix_rounds: 3\n')], [base, base.replace('manifest: package.json', 'manifest: other.json')]];
+  for (const [was, now] of changes) {
+    const dir = project(was);
+    trust(dir);
+    assert.match(run(dir, ['start', 'g'], { approvals: 'on' }), /^Started build graph g/);
+    cli(dir, 'stop', 'g');
+    write(path.join(dir, '.jspark-forge', 'graphs', 'g.md'), now);
+    const out = run(dir, ['start', 'g'], { approvals: 'on' });
+    assert.match(out, /TRUST GRAPH g/, now);
+    assert.match(out, /App app waits for http:\/\/localhost:3999\./);
+    assert.match(out, /Install of build-core runs when (package|other)\.json is in the working copy\./);
+  }
+  const dir = project(failing);
+  assert.match(run(dir, ['start', 'g'], { approvals: 'on' }), /Fix rounds: check goes to mend, at most 2\./);
+});
+
+test('a recorded process that is not the earlier app any more is not stopped, and that is said', { skip }, async t => {
+  const { dir } = await appProject(t);
+  cli(dir, 'next', 'g');
+  const other = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => other.kill());
+  const rec = st(dir);
+  rec.steps.app.app = { pid: other.pid, at: Date.now() - 10 * 60000 }; // recorded before this process started
+  fs.writeFileSync(stateFile(dir), JSON.stringify(rec));
+  const out = await inProcess(dir);
+  assert.match(out, /^An earlier app of this step is recorded but its process is not that app any more; nothing was stopped\.\nStep app passed/);
+  assert.ok(A.alive(other.pid));
 });

@@ -20,6 +20,8 @@ stop.
      user which file and stop.
    - If the refusal names `/jspark-forge:init --mine`, tell the user what it said and stop. Never run that command for
      them.
+   - If it refuses because the app of an earlier run is still running, run the `make stop <name>` it names, then start
+     again, without asking.
    - Any other refusal (a make run that is still open, no branch checked out): tell the user what it said and stop.
 2. Plan. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" graph next <name>-plan` and do what it prints, with the
    loop of step 3 of `${CLAUDE_PLUGIN_ROOT}/skills/build/SKILL.md` (read that file now), until it says finished.
@@ -36,7 +38,8 @@ stop.
    - Each builder works only in the working copy its hand-out names, and commits there, never in the main copy. Put
      the folder, the branch and the hand-out's other lines in the helper's prompt, word for word.
    - The steps of the build graph are `build-<track>` and `fix-build-<track>`, `install`, `tests`, `fix-tests`,
-     `review`, `fix-review`, `tests-final`, `fix-tests-final`, `review-2`, `app` and `fix-app`.
+     `review`, `fix-review`, `tests-final`, `fix-tests-final`, `review-2`, `app` and `fix-app`. Tracks that start
+     together are also grouped in parallel steps, `tracks-<n>`, which you do not hand out yourself.
    - The reviewer cannot write files: it returns the text in its report. Before you run `graph done`, save that text
      yourself with the Write tool, word for word, under `.jspark-forge/make/<name>/`: `review.md` for step `review`,
      `open-findings.md` for step `review-2` (an empty file when nothing is open). `findings_path` and
@@ -48,12 +51,14 @@ stop.
      limit, not in the background. It starts the app, waits for its address and leaves the app running.
 4. Finish. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/forge.js" make finish <name>` and show the summary as printed. If
    it prints a `git push` line and a `gh pr create` line (the project has a GitHub remote), run both as printed, in
-   that order; if one fails, say so. Then tell the user, in plain words:
+   that order; if one fails, say so. When it says why there is no pull request command, run only what it printed and
+   tell the user why. Then tell the user, in plain words:
    - the app's link, or why there is no app to start;
    - the board's path;
    - the screenshots, or why there are none;
    - every assumption, one line each;
    - the review's verdict and any open findings (a run with open findings is never called clean);
+   - what the summary lists under "Changes and retries": a graph changed during the run, flaky checks, fix rounds;
    - the time and tokens;
    - the pull request's link, when one was opened;
    - that the app keeps running and holds its port until

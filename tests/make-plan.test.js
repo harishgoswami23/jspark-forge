@@ -185,3 +185,12 @@ test('briefs: five, each passes lint, whatever the idea says', () => {
   }
   assert.match(P.briefs('demo', idea, EXAMPLE)['demo-fix.md'], /^CAN change: src\/core\/\*\*, tests\/core\/\*\*, src\/ui\/\*\*$/m);
 });
+
+test('extended patterns end a prefix too, so tracks they can share are not let through', () => {
+  for (const p of ['+(src|lib)/**', '@(src|lib)/**', '!(docs)/**', '(src|lib)/**']) {
+    assert.match(errors(overlap(p, 'src/**')), /same time/, p);
+  }
+  // A plain folder name with @ or + (a scoped package) is a name, not a pattern.
+  assert.doesNotMatch(errors(overlap('packages/@a/**', 'packages/@b/**')), /same time/);
+  assert.doesNotMatch(errors(overlap('c++/core/**', 'c++/ui/**')), /same time/);
+});

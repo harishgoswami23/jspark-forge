@@ -271,3 +271,68 @@ test('remove takes the folder and the branch away', () => {
   assert.equal(git(dir, 'branch', '--list', wt.branch), '');
   assert.equal(W.remove(dir, wt), false);
 });
+
+test('changes in the main copy are refused (main-dirty) with their names; .jspark-forge and ignored files do not count', () => {
+  const dir = repo();
+  commit(dir, 'a.txt', 'a\n');
+  commit(dir, '.gitignore', 'ignored.txt\n');
+  fs.mkdirSync(path.join(dir, '.jspark-forge', 'graphs'), { recursive: true });
+  commit(dir, '.jspark-forge/graphs/g.md', '# g\n');
+  const wt = copy(dir);
+  commit(wt.path, 'b.txt', 'b\n');
+  write(dir, 'a.txt', 'changed\n');
+  write(dir, 'staged.txt', 's\n');
+  git(dir, 'add', 'staged.txt');
+  const before = head(dir);
+  const r = W.accept(dir, wt, 'make/x');
+  assert.equal(r.kind, 'main-dirty');
+  assert.deepEqual(r.files, ['a.txt', 'staged.txt']);
+  assert.match(r.reason, /a\.txt, staged\.txt; commit or remove them in the main copy, then report the step again$/);
+  assert.equal(head(dir), before);
+  git(dir, 'reset', '-q', '--hard');
+  write(dir, 'ignored.txt', 'i\n');
+  write(dir, '.jspark-forge/graphs/g.md', '# changed\n');
+  assert.equal(W.accept(dir, wt, 'make/x').ok, true);
+});
+
+test('main-dirty names at most 10 files', () => {
+  const dir = repo();
+  const wt = copy(dir);
+  commit(wt.path, 'b.txt', 'b\n');
+  for (let i = 10; i < 22; i++) write(dir, `f${i}.txt`, 'x\n');
+  git(dir, 'add', '-A', '--', 'f*.txt');
+  const r = W.accept(dir, wt, 'make/x');
+  assert.equal(r.files.length, 12);
+  assert.ok(r.reason.includes('f19.txt') && !r.reason.includes('f20.txt'), r.reason);
+});
+
+test('a commit range that changes a build graph file is refused (touches-graphs)', () => {
+  const dir = repo();
+  const wt = copy(dir);
+  fs.mkdirSync(path.join(wt.path, '.jspark-forge', 'graphs'), { recursive: true });
+  write(wt.path, '.jspark-forge/graphs/g.md', '- run: echo other\n');
+  commit(wt.path, 'b.txt', 'b\n');
+  const before = head(dir);
+  const r = W.accept(dir, wt, 'make/x');
+  assert.equal(r.kind, 'touches-graphs');
+  assert.deepEqual(r.files, ['.jspark-forge/graphs/g.md']);
+  assert.match(r.reason, /^the builder changed a build graph file; a builder never changes those: \.jspark-forge\/graphs\/g\.md$/);
+  assert.equal(head(dir), before);
+});
+
+test('a project in a subfolder: create gives the project folder inside the copy, and its graph files are guarded', () => {
+  const top = repo();
+  const dir = path.join(top, 'app');
+  fs.mkdirSync(dir);
+  commit(dir, 'package.json', '{}\n');
+  const wt = copy(dir);
+  assert.equal(wt.work, path.join(wt.path, 'app'));
+  assert.ok(fs.existsSync(path.join(wt.work, 'package.json')));
+  fs.mkdirSync(path.join(wt.work, '.jspark-forge', 'graphs'), { recursive: true });
+  write(wt.work, '.jspark-forge/graphs/g.md', 'x\n');
+  commit(wt.work, 'b.txt', 'b\n');
+  assert.equal(W.accept(dir, wt, 'make/x').kind, 'touches-graphs');
+  write(top, 'README.md', 'changed outside the project\n');
+  git(wt.path, 'rm', '-rq', 'app/.jspark-forge'); git(wt.path, 'commit', '-qm', 'undo');
+  assert.equal(W.accept(dir, wt, 'make/x').kind, 'main-dirty');
+});

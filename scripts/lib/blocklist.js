@@ -1248,13 +1248,11 @@ function inStateDir(p, cwd, ctx) {
 const inForgeDir = (cwd, ctx) => {
   if (!cwd) return false;
   const k = recKey(cwd);
-  // A working copy (.jspark-forge/worktrees/<x>) is not the record folder: a builder's commands run there.
-  return forgeInfo(ctx).roots.some(({ F }) => k === F || (k.startsWith(`${F}/`) && !k.startsWith(`${F}/worktrees/`)));
+  return forgeInfo(ctx).roots.some(({ F }) => k === F || k.startsWith(`${F}/`));
 };
-// The same for a working copy named in a command: such a mention does not name the record folder, unless the line
-// could climb out of it (a ".." segment, or a call that takes a path's parent).
-const WORKTREE_MENTION = /\.jspark-forge(?=[\\/]{1,4}worktrees[\\/]{1,4}\w)/gi;
-const CLIMBS = /(^|[\\/\s'"=,:(])\.\.(?=$|[\\/\s'";,)|&<>])|dirname|split-path|\.parent\b/i;
+// A working copy (.jspark-forge/worktrees/<x>) gets no exemption, as a folder or as a mention: either counts only
+// when the line is unclear (forgeHits), and from there the record's path can be computed in ways no text check sees
+// (".." encoded, path.resolve, split). A builder's clear commands there are unaffected.
 // A copy's destination and sources: bash cp / install / ln / scp (with -t DIR), PowerShell Copy-Item and cmd copy.
 // recursive: -r / -R / -a / -T (bash), -Recurse or /s /e (PowerShell, cmd); whole: -T, the source's contents become
 // the destination itself.
@@ -1597,7 +1595,7 @@ function forgeHits(raw, cwd, ctx, dialect) {
   if (acc.recordCode) return ask();
   const unclear = acc.unknownTarget || acc.codeWrites || acc.unknownCmd;
   const inDir = SHORT_NAME.test(raw) || inForgeDir(cwd, ctx);
-  const mentions = forgeMentions(CLIMBS.test(raw) ? raw : raw.replace(WORKTREE_MENTION, ''));
+  const mentions = forgeMentions(raw);
   // The notes file as a change target does not count as naming the folder (issue 18, point 1); any other mention does.
   // A variable that holds the notes path is forgiven too, when every use of it in the line is such a target
   // ('N=<notes>; date >> $N' yes; with 'mv "$(dirname $N)" x' beside it, no). Bash's $_ repeats the last argument of

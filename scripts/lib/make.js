@@ -42,7 +42,7 @@ function runs(dir) {
 }
 
 function git(dir, ...args) {
-  const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args],
+  const r = spawnSync('git', ['--no-optional-locks', '-c', 'core.quotePath=false', ...args],
     { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
   return { ok: r.status === 0, out: String(r.stdout || '').replace(/\s+$/, ''),
     err: oneLine(r.stderr || r.stdout || (r.error && r.error.message) || 'git gave no message').slice(0, 300) };
@@ -116,6 +116,13 @@ function start(dir, idea, sid, { open = openInBrowser, forgeJs = FORGE_JS } = {}
   if (busy) {
     return `Make run ${busy.name} is still open (one at a time). See it: ${cmd(`make status ${busy.name}`, forgeJs)}; ` +
       `end it: ${cmd(`make stop ${busy.name}`, forgeJs)}\n`;
+  }
+  for (const r of runs(dir)) { // an earlier run's app holds its port, so this run's app could not start
+    const a = appOf(dir, r);
+    if (live(a)) {
+      return `The app of make run ${r.name} is still running at ${a.url} (process ${a.pid}), so make did not start. ` +
+        `Stop it first: ${cmd(`make stop ${r.name}`, forgeJs)}\n`;
+    }
   }
   const changes = uncommitted(dir);
   if (changes.error) return `git status failed: ${changes.error}\nPut that right, then start again.\n`;
@@ -231,8 +238,8 @@ function appOf(dir, rec) {
   const found = s && Object.values(s.steps || {}).map(st => st.app).find(a => a && a.url);
   return found || rec.app || null;
 }
-// A process number from before the machine last started belongs to something else by now.
-const live = a => !!a && app.alive(a.pid) && (!a.at || a.at > Date.now() - os.uptime() * 1000 - 60000);
+// A live process number is not enough: it is used again, so only the process the record means counts (app.owns).
+const live = a => app.owns(a);
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // ---------- status ----------
@@ -271,24 +278,29 @@ function cost(graphs) {
   return { minutes: sum('minutes'), tokens: sum('tokens') };
 }
 
+// Free text from the record, for summary.md, which becomes a pull request's body: in a code span nobody is mentioned
+// and no image, link or HTML works. A line with none of the characters for those stays as it is.
+const md = v => { const s = oneLine(v); return /[`@<\[\]!#&]/.test(s) ? `\`${s.replace(/`/g, "'")}\`` : s; };
 const items = (title, list, none) => (list.length ? `${title}:\n${list.map(x => `- ${x}`).join('\n')}` : `${title}: ${none}`);
 
-function summaryText(rec, a, { noApp, shotNote, skipped, total }) {
+function summaryText(rec, a, { noApp, shotNote, skipped, changes, total }) {
   const elapsed = Math.round((rec.endedAt - rec.startedAt) / 6000) / 10;
   const tokens = total.tokens >= 1000 ? `${Math.round(total.tokens / 1000)}k` : total.tokens;
   const where = a ? `${live(a) ? `running at ${a.url} (process ${a.pid}); it holds its port until make stop ${rec.name}`
     : `not running now (it was started at ${a.url})`}` : noApp;
-  const shots = rec.shots.length ? `${items('Screenshots', rec.shots, '')}${shotNote ? `\n${shotNote}` : ''}`
-    : `Screenshots: ${shotNote || (a ? 'none' : 'none, there is no app to show')}`;
+  const note = shotNote ? md(shotNote) : '';
+  const shots = rec.shots.length ? `${items('Screenshots', rec.shots, '')}${note ? `\n${note}` : ''}`
+    : `Screenshots: ${note || (a ? 'none' : 'none, there is no app to show')}`;
   return [
     `# Make run ${rec.name}: ${rec.state}`,
-    `Idea: ${oneLine(rec.idea)}`,
+    `Idea: ${md(rec.idea)}`,
+    ...(changes.length ? [items('Changes and retries', changes.map(md), '')] : []),
     `App: ${where}`,
     shots,
-    items('Assumptions', rec.assumptions, 'none written down'),
-    `Review verdict: ${rec.verdict || 'none given'}`,
-    items('Open findings', rec.openFindings, 'none'),
-    items('Steps skipped or passed without a person', skipped, 'none'),
+    items('Assumptions', rec.assumptions.map(md), 'none written down'),
+    `Review verdict: ${md(rec.verdict) || 'none given'}`,
+    items('Open findings', rec.openFindings.map(md), 'none'),
+    items('Steps skipped or passed without a person', skipped.map(md), 'none'),
     `Time and tokens: ${total.minutes} min in steps, ${elapsed} min from start to end; ${tokens} tokens counted`,
     'Board: .jspark-forge/board.html',
   ].join('\n\n').concat('\n');
@@ -299,9 +311,14 @@ function pullRequest(dir, rec) {
   const url = git(dir, 'remote', 'get-url', 'origin');
   if (!url.ok || !/github\.com[:/]/i.test(url.out)) return `No GitHub remote, so no pull request. The work is on branch ${rec.runBranch}.\n`;
   const title = oneLine(rec.idea.replace(/["'`$\\!]/g, '')).slice(0, MAX_TITLE).trim() || rec.name;
-  const base = /^[\w./-]+$/.test(rec.startBranch) ? rec.startBranch : `'${rec.startBranch.replace(/'/g, "'\\''")}'`;
-  return `git push -u origin ${rec.runBranch}\n` +
-    `gh pr create --base ${base} --head ${rec.runBranch} --title "${title}" --body-file .jspark-forge/make/${rec.name}/summary.md\n`;
+  const push = `git push -u origin ${rec.runBranch}\n`;
+  // No quoting is right in both Bash and PowerShell, so a name that would need it is not put in a command.
+  if (!/^[A-Za-z0-9._\/-]+$/.test(rec.startBranch)) {
+    return `${push}No pull request command: the name of the start branch holds a character other than letters, digits and . _ / -, ` +
+      `which is not safe to put in a command. Open the pull request from ${rec.runBranch} by hand.\n`;
+  }
+  return push +
+    `gh pr create --base ${rec.startBranch} --head ${rec.runBranch} --title "${title}" --body-file .jspark-forge/make/${rec.name}/summary.md\n`;
 }
 
 function finish(dir, name) {
@@ -319,7 +336,7 @@ function finish(dir, name) {
   const skipped = graphs.flatMap(s => Object.entries(s.steps).filter(([, st]) => st.note).map(([id, st]) => `${id}: ${oneLine(st.note)}`));
   rec.openFindings = openFindings(dir, outputs('review-2'));
   rec.verdict = oneLine(outputs('review').verdict || '');
-  rec.app = a ? { url: a.url, pid: a.pid, port: a.port, log: a.log } : null;
+  rec.app = a ? { url: a.url, pid: a.pid, port: a.port, at: a.at, log: a.log } : null;
   rec.shots = a && Array.isArray(a.shots) ? a.shots : [];
   rec.state = rec.openFindings.length ? 'done with open findings' : 'done';
   rec.endedAt = rec.endedAt || Date.now();
@@ -327,6 +344,7 @@ function finish(dir, name) {
     noApp: 'no app to start: the plan names no start command; the tests passed',
     shotNote: a ? oneLine(a.note || '') : '',
     skipped,
+    changes: board.changes(graphs),
     total: cost(graphs),
   });
   fsx.writeAtomic(forgeFile(dir, 'make', name, 'summary.md'), text);
@@ -336,6 +354,22 @@ function finish(dir, name) {
 }
 
 // ---------- stop ----------
+// The working copies and branches of the run's steps that are still there, with the command that removes each. They are
+// not removed here: they may hold the work of a builder that failed.
+function leftovers(dir, rec) {
+  const graphs = [rec.planGraph, rec.buildGraph].filter(Boolean);
+  const out = [];
+  for (const block of git(dir, 'worktree', 'list', '--porcelain').out.split(/\n\n+/)) {
+    const at = (/^worktree (.+)$/m.exec(block) || [])[1];
+    if (at && graphs.some(n => at.includes(`/.jspark-forge/worktrees/${n}-`))) out.push(`git worktree remove "${at}"`);
+  }
+  for (const n of graphs) {
+    const found = git(dir, 'for-each-ref', '--format=%(refname:short)', `refs/heads/forge/${n}/`).out;
+    out.push(...found.split('\n').filter(Boolean).map(b => `git branch -D ${b}`));
+  }
+  return out.length ? `Left in place, since a builder's work may be in them. Remove each once you no longer need it:\n${out.map(l => `  ${l}\n`).join('')}` : '';
+}
+
 function stop(dir, name, sid) {
   const rec = load(dir, name);
   if (!rec) return noRun(name);
@@ -358,13 +392,13 @@ function stop(dir, name, sid) {
   rec.closed = true;
   save(dir, rec);
   board.write(dir);
-  return `${said.join('')}Make run ${name} stopped. Its work stays on branch ${rec.runBranch} and its record is kept.\n`;
+  return `${said.join('')}${leftovers(dir, rec)}Make run ${name} stopped. Its work stays on branch ${rec.runBranch} and its record is kept.\n`;
 }
 
 // ---------- a new session ----------
 function running(dir) {
   if (!paths.isOwn(dir)) return [];
-  return runs(dir).filter(r => !r.closed).map(r => [r.name, appOf(dir, r)]).filter(([, a]) => live(a))
+  return runs(dir).filter(r => !r.closed).map(r => [r.name, appOf(dir, r)]).filter(([, a]) => app.ownsRecent(a, path.join(stateDir(dir), 'app-owns.json')))
     .map(([n, a]) => `The app of make run ${n} is still running at ${a.url} (process ${a.pid}). Stop it: ${cmd(`make stop ${n}`)}`);
 }
 

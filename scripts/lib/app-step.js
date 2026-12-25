@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
 const https = require('https');
 const { spawn, spawnSync } = require('child_process');
 
@@ -17,11 +18,56 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// When the process started (ms), or null when that cannot be read. It starts a program (PowerShell on Windows, ps
+// elsewhere), so it is for the few places that claim an app is running or stop it, never for a hot path.
+function startedAt(pid) {
+  const win = process.platform === 'win32';
+  // The full path on Windows: a bare name would be looked for in the project folder first.
+  const file = win ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'ps';
+  const args = win ? ['-NoProfile', '-NonInteractive', '-Command',
+    `[int64]((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds`]
+    : ['-o', 'lstart=', '-p', String(pid)];
+  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 6000, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
+  const said = String(r.stdout || '').trim();
+  const ms = r.status === 0 && said ? (win ? Number(said) : Date.parse(said)) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// Whether the process in a record ({ pid, at }) is still the app: process numbers are used again, so a live number is
+// not enough. The app is started at most about two minutes before it is recorded.
+function owns(app) {
+  if (!app || !Number.isFinite(app.at) || !alive(app.pid)) return false;
+  const started = startedAt(app.pid);
+  return started !== null && started >= app.at - 5 * 60000 && started <= app.at + 5000;
+}
+
+// owns() with its answer kept in a file for a minute, for the places that only show "running" and are asked often
+// (the board on every change of a record, the note at a session start): asking costs seconds on Windows. A process
+// that is gone is seen at once; never use this before stopping a process.
+function ownsRecent(app, file, ttlMs = 60000) {
+  if (!app || !Number.isFinite(app.at) || !alive(app.pid)) return false;
+  const key = `${app.pid}:${app.at}`;
+  let kept = {};
+  try { kept = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { /* no answer kept yet */ }
+  const now = Date.now();
+  const k = kept[key];
+  if (k && typeof k.ok === 'boolean' && now - k.t >= 0 && now - k.t < ttlMs) return k.ok;
+  const ok = module.exports.owns(app);
+  const out = {};
+  for (const [id, v] of Object.entries(kept)) if (v && now - v.t < ttlMs) out[id] = v; // old answers are dropped
+  out[key] = { ok, t: now };
+  try { fs.writeFileSync(file, JSON.stringify(out)); } catch { /* the answer is still right, only not kept */ }
+  return ok;
+}
+
 // Ends the process and everything it started. True when the signal was delivered.
 function stop(pid) {
   if (!isPid(pid)) return false;
   if (process.platform === 'win32') {
-    return spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 30000 }).status === 0;
+    const was = alive(pid);
+    // taskkill also reports a failure when a process of the tree ended by itself while it was at work.
+    return spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 30000 }).status === 0 ||
+      (was && !alive(pid));
   }
   try { process.kill(-pid, 'SIGTERM'); return true; } catch { return false; }
 }
@@ -42,6 +88,18 @@ function ask(url, ms = TRY_MS) {
   });
 }
 
+// Whether anything has the port. A connection is enough: a server too slow to answer an HTTP request still holds it.
+function listening(hostname, port, ms = TRY_MS) {
+  const hosts = hostname === 'localhost' ? ['127.0.0.1', '::1'] : [hostname.replace(/^\[|\]$/g, '')];
+  return Promise.all(hosts.map(host => new Promise(resolve => {
+    const socket = net.connect({ host, port });
+    const done = v => { socket.destroy(); resolve(v); };
+    socket.setTimeout(ms, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  }))).then(found => found.includes(true));
+}
+
 function tailOf(log) {
   let text = '';
   try { text = fs.readFileSync(log, 'utf8'); } catch { return ''; }
@@ -52,15 +110,16 @@ function tailOf(log) {
 
 async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 500 }) {
   const no = reason => ({ ok: false, reason, tail: '' });
-  let port;
+  let port, host;
   try {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return no(`${url} is not an http address; correct the url`);
     port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    host = u.hostname;
   } catch { return no(`${url} is not an http address; correct the url`); }
   if (!shell) return no('Git Bash was not found on this machine, so the app was not started; install Git for Windows');
   // Otherwise an app left over from an earlier run would answer for this one.
-  if (await ask(url) !== null) return no(`something already answers at ${url}; stop it first`);
+  if (await listening(host, port)) return no(`something already answers at ${url}; stop it first`);
 
   let child, fd = null, ended = null;
   const began = Date.now();
@@ -147,4 +206,4 @@ async function shots({ dir, url, paths, outDir, find: finder = find, timeoutMs =
   return { files, note: notes.join('; ') };
 }
 
-module.exports = { start, shots, stop, alive };
+module.exports = { start, shots, stop, alive, owns, ownsRecent };

@@ -61,3 +61,9 @@ test('the builder file: a named working copy is the only place to work, and D-00
   assert.match(t, /When the hand-out names a working copy, work and commit only in that folder; do not push or merge\./);
   assert.match(t, /While working, run only the tests of what you changed\. Before you finish, run the whole suite once/);
 });
+
+test('the make skill: the parallel steps are named, and an earlier app is stopped before a second run', () => {
+  const t = flat('skills', 'make', 'SKILL.md');
+  assert.ok(t.includes('`tracks-<n>`'));
+  assert.match(t, /app of an earlier run is still running, run the `make stop <name>` it names, then start again/);
+});

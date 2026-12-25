@@ -107,6 +107,11 @@ function load(dir, n) {
   if (g.lock) guard.lock = g.lock;
   if (installs.length) guard.installs = installs;
   if (apps.length) guard.apps = apps;
+  // What runs after a failed check, how often, and which file decides whether an install runs.
+  const fails = g.steps.filter(s => s.on_fail).map(s => [s.id, s.on_fail, Number(s.fix_rounds || 2)]);
+  if (fails.length) guard.onFail = fails;
+  const manifests = g.steps.filter(s => s.worktree === 'yes' && s.install).map(s => [s.id, s.manifest]);
+  if (manifests.length) guard.manifests = manifests;
   // "- if_file:" can leave a gate out, so adding or changing it is asked about too.
   const ifFiles = g.steps.filter(s => s.kind === 'gate' && s.if_file).map(s => [s.id, s.if_file]);
   if (ifFiles.length) guard.ifFiles = ifFiles;
@@ -204,6 +209,11 @@ function start(dir, n, sid) {
   return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir, sid) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
 }
 const skips = guard => (guard.ifFiles || []).map(([id, f]) => `${id} (${f})`).join(', ');
+// What TRUST GRAPH also covers for working copies, fix rounds and apps, in words.
+const makeFacts = guard => [].concat(
+  (guard.apps || []).map(([id, , url]) => `App ${id} waits for ${url}`),
+  (guard.manifests || []).map(([id, f]) => `Install of ${id} runs when ${f} is in the working copy`),
+  (guard.onFail || []).map(([id, fix, rounds]) => `Fix rounds: ${id} goes to ${fix}, at most ${rounds}`));
 // Installs and app starts do not run at a check step.
 const atChecks = L => (L.guard.installs || L.guard.apps ? '' : ' at its check steps');
 function startRun(dir, n, sid, L) {
@@ -218,6 +228,7 @@ function startRun(dir, n, sid, L) {
       `${L.guard.ifFiles ? `Skipped when the file is not in the project: ${skips(L.guard)}.\n` : ''}` +
       `${L.guard.noAhead ? `Never approved ahead: ${L.guard.noAhead.join(', ')}.\n` : ''}` +
       `${L.guard.lock ? `Lock: ${L.guard.lock} (its helper steps and gates may run beside graphs that carry another lock name).\n` : ''}` +
+      makeFacts(L.guard).map(f => `${f}.\n`).join('') +
       `To allow it, send exactly this as your whole message: TRUST GRAPH ${n}\nAsked again whenever its commands, gates or human steps change.\n`;
   }
   // Another open graph does not stop this one from starting: its helper steps and gates wait their turn at graph next.
@@ -434,7 +445,7 @@ function prepareOne(dir, n, x, st, branch, { shell, blocked }) {
   const why = blocked(x.install);
   if (why) return { ok: false, reason: `install "${clean(x.install, 120)}" was not run (${clean(why, 200)})` };
   const log = path.join(paths.forgeDir(dir), 'state', `installlog-${n}-${x.id}.log`);
-  const r = W.install(made.path, x.install, x.manifest, { shell, log });
+  const r = W.install(made.work, x.install, x.manifest, { shell, log });
   if (!r.ok) return { ok: false, reason: r.note };
   try { fs.unlinkSync(mark); } catch { /* none */ }
   return Object.assign({ note: r.note }, made);
@@ -607,6 +618,10 @@ function costLine(g, s) {
 }
 
 const appCmd = (n, id) => `node "${FORGE_JS}" graph app ${n} ${id}`;
+// A working copy goes to a fix step for a changed graph file or for a rebase conflict (the rebase was undone).
+const fixHow = (reason, branch) => (/^the builder changed a build graph file/.test(reason)
+  ? `Put the build graph files back as they are on ${branch}, commit, and report`
+  : `The rebase was undone; rebase onto ${branch} there, resolve the conflicts in the named files, and report`);
 // What a fix step's hand-out adds: which failure it is for, where to read about it, and where to work.
 function fixNote(s, st) {
   const x = s.graph.steps.find(k => k.id === st.fixFor);
@@ -615,7 +630,7 @@ function fixNote(s, st) {
   const copy = x.worktree && t.worktree && !t.worktree.removed ? t.worktree : null;
   return ` This is fix round ${t.fixRounds} of ${x.fixRounds} for step ${x.id}, which failed: ${clean(t.reason || st.reason, 300)}.` +
     `${st.detail ? ` Log of the failed run: ${st.detail}.` : ''}` +
-    `${copy ? ` Work in its working copy: ${slashed(copy.path)}. Finish the rebase onto ${s.branch} there and commit; do not push or merge.` : ''}`;
+    `${copy ? ` Work in its working copy: ${slashed(copy.work || copy.path)}. ${fixHow(t.reason || st.reason, s.branch)}; do not push or merge.` : ''}`;
 }
 
 // opts.takeover: `graph takeover <name>`, the user's choice to move a live run to this session.
@@ -739,8 +754,8 @@ function next(dir, n, sid, opts = {}) {
         }
         if (pct === null && !unknownSaid) { out.push('Plan usage unknown: treated as under the limit.'); unknownSaid = true; }
         running++;
-        if (copy) st.worktree = { path: copy.path, branch: copy.branch, base: copy.base };
-        const where = copy ? ` Work only in this folder, a separate working copy on branch ${copy.branch}: ${slashed(copy.path)}. Commit there; do not push or merge.${copy.note ? ` In that folder: ${copy.note}.` : ''}` : '';
+        if (copy) st.worktree = { path: copy.path, work: copy.work, branch: copy.branch, base: copy.base };
+        const where = copy ? ` Work only in this folder, a separate working copy on branch ${copy.branch}: ${slashed(copy.work)}. Commit there; do not push or merge.${copy.note ? ` In that folder: ${copy.note}.` : ''}` : '';
         st.state = 'running'; st.handedAt = Date.now();
         const fix = st.fixFor ? fixNote(s, st) : '';
         const inputs = x.needs.map(f => `${f}=${clean(outputs[f], 200)}`).join('; ');
@@ -907,7 +922,7 @@ function done(dir, n, id, file, sid) {
     if (/(^|_)path$/.test(k)) {
       const abs = path.resolve(dir, String(v));
       const rel = path.relative(dir, abs);
-      const inCopy = copy && fs.existsSync(path.resolve(copy.path, String(v))); // not in the project until accepted
+      const inCopy = copy && fs.existsSync(path.resolve(copy.work || copy.path, String(v))); // not in the project until accepted
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !(fs.existsSync(abs) || inCopy)) return `Refused: ${k} "${clean(v, 120)}" does not exist in the project.\n`;
     }
     if (commitKey(k) && (!/^[0-9a-f]{7,40}$/i.test(String(v)) || !git(dir, ['cat-file', '-e', `${v}^{commit}`]))) return `Refused: ${k} "${clean(v, 60)}" does not resolve to a commit.\n`;
@@ -924,7 +939,8 @@ function done(dir, n, id, file, sid) {
     if (!evidenceFor(s0, x.helper, s0.steps[id].handedAt || 0)) return noHelper;
     const from = String(spawnSync('git', ['--no-optional-locks', 'rev-parse', 'HEAD'], { cwd: target.path, encoding: 'utf8', timeout: 3000, windowsHide: true }).stdout || '').trim();
     taken = W.accept(dir, target, s0.branch);
-    if (!taken.ok && taken.kind !== 'conflict') return `Refused: ${taken.reason}. Nothing recorded; fix it and report again.\n`;
+    if (!taken.ok && taken.kind === 'main-dirty') return `Refused: ${taken.reason}. Nothing was recorded; the working copy is kept.\n`;
+    if (!taken.ok && !['conflict', 'touches-graphs'].includes(taken.kind)) return `Refused: ${taken.reason}. Nothing recorded; fix it and report again.\n`;
     taken.from = held ? held.pendingHead : from;
   }
   let accepted = false;
@@ -968,7 +984,7 @@ function finish(st, rep, taken) {
   if (moved) st.rebased = { from: taken.from, to: taken.head };
   st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
 }
-// A rebase conflict is never resolved here and the copy is kept: a fix step gets it, or the step fails.
+// A rebase conflict or a changed graph file is never put right here and the copy is kept: a fix step gets it, or the step fails.
 function conflicted(s, n, x, st, taken, rep) {
   const reason = taken.reason;
   if (fixOrFail(s, x, st, reason)) {
@@ -1370,11 +1386,14 @@ async function app(dir, n, id, sid, opts = {}) {
       return `${lbl(id, 'app')} failed: ${reason}. Do not run it with the Bash tool either. Tell the user, and carry on with what does not depend on ${id}: node "${FORGE_JS}" graph next ${n}\n`;
     }
     if (why) return `Not run: "${clean(x.start, 120)}" (${clean(why, 200)}). Tell the user; the app step never runs what the block list would hold.\n`;
-    // An app this step started before would answer in place of the new one. An old mark is left alone: its process
-    // number may belong to something else by now.
-    if (earlier && Date.now() - earlier.at < RUNNER_MAX_MS && A.alive(earlier.pid)) {
-      A.stop(earlier.pid);
-      for (let i = 0; i < 50 && A.alive(earlier.pid); i++) sleep(100);
+    // An app this step started before would answer in place of the new one. A process number is used again, so only
+    // one that is still that app is stopped.
+    let left = '';
+    if (earlier && A.alive(earlier.pid)) {
+      if (A.owns(earlier)) {
+        A.stop(earlier.pid);
+        for (let i = 0; i < 50 && A.alive(earlier.pid); i++) sleep(100);
+      } else left = 'An earlier app of this step is recorded but its process is not that app any more; nothing was stopped.\n';
     }
     const log = path.join(paths.forgeDir(dir), 'state', `applog-${n}-${id}.log`);
     const logShown = paths.display(dir, log);
@@ -1399,7 +1418,7 @@ async function app(dir, n, id, sid, opts = {}) {
       if (fixOrFail(s, x, st, st.reason, logShown)) return `${head} ${goingOn(n, x, st)}${tail}\n`;
       return `${head} Show the user the command and its output; the run is stopped.${tail}\n`;
     });
-    if (said !== null) return said;
+    if (said !== null) return left + said;
     if (r.ok) A.stop(r.pid); // nobody would know about it
     return gone;
   } finally {
@@ -1429,7 +1448,7 @@ function trustOne(dir, n, dry) {
   if (asked && L.runHash !== asked) return { ok: false, why: `build graph ${n}'s commands changed since they were shown. Run node "${FORGE_JS}" graph start ${n} again to see them.` };
   const names = list => list.join(', ') || 'none';
   const cmds = L.runs.length ? `the commands it runs by itself at its check steps: ${L.runs.join('; ')}` : 'it runs no commands';
-  const rest = `gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}${L.guard.ifFiles ? `; skipped when the file is not there: ${skips(L.guard)}` : ''}${L.guard.noAhead ? `; never approved ahead: ${L.guard.noAhead.join(', ')}` : ''}${L.guard.lock ? `; lock: ${L.guard.lock}` : ''}`;
+  const rest = `gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}${L.guard.ifFiles ? `; skipped when the file is not there: ${skips(L.guard)}` : ''}${L.guard.noAhead ? `; never approved ahead: ${L.guard.noAhead.join(', ')}` : ''}${L.guard.lock ? `; lock: ${L.guard.lock}` : ''}${makeFacts(L.guard).map(f => `; ${f}`).join('')}`;
   if (!asked && t0.trusted[n] === L.runHash) return { ok: true, text: `build graph ${n} is already trusted as it is now (${cmds}; ${rest}). Nothing changed.` };
   if (!dry) withLock(trustFile(dir), () => { const tr = trustOf(dir); tr.trusted[n] = L.runHash; delete tr.asked[n]; writeJson(trustFile(dir), tr); });
   const tail = 'They run only when Claude runs the graph; asked again if its commands, gates or human steps change.';

@@ -213,3 +213,55 @@ test("the project's own Playwright is found and run", async () => {
   assert.equal(r.note, '');
   assert.equal(r.files.length, 1);
 });
+
+// A number in a record proves nothing: Windows hands it to another program soon. Only the start time tells them apart.
+test('owns: the app this run started is owned', { skip }, async t => {
+  const a = await app(t);
+  const r = await a.start();
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(A.owns({ pid: r.pid, at: Date.now() }), true);
+});
+
+test('owns: a live process that did not start around the time of the record is not the app', () => {
+  const started = Date.now() - process.uptime() * 1000; // this test process
+  const owns = at => A.owns({ pid: process.pid, at });
+  assert.equal(owns(started + 60000), true, 'recorded a minute after it started');
+  assert.equal(owns(started + 50 * 60000), false, 'recorded 50 minutes after it started');
+  assert.equal(owns(started - 60000), false, 'recorded before it started');
+});
+
+test('owns: false without a record, a record time, a process id or a live process', () => {
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+  for (const a of [null, undefined, {}, { pid: process.pid }, { pid: process.pid, at: 'x' }, { pid: 0, at: Date.now() },
+    { pid: -1, at: Date.now() }, { pid: gone, at: Date.now() }]) assert.equal(A.owns(a), false, JSON.stringify(a));
+});
+
+test('a server that accepts and never answers still has the port: refused, nothing started', { skip }, async t => {
+  const a = await app(t);
+  const held = [];
+  const other = net.createServer(s => { held.push(s); s.on('error', () => {}); });
+  await new Promise(r => other.listen(a.port, '127.0.0.1', r));
+  t.after(() => { held.forEach(s => s.destroy()); other.close(); });
+  const r = await a.start({ timeoutMs: 3000 });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /^something already answers at http:\/\/127\.0\.0\.1:\d+; stop it first$/);
+  assert.equal(fs.existsSync(path.join(a.dir, 'logs', 'app.log')), false);
+});
+
+// Review 2026-12-25: asking whether a process is the app costs seconds on Windows, so the places that only show
+// "running" keep the answer for a minute.
+test('ownsRecent keeps the answer in a file for a minute, and sees a process that is gone at once', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jf owns-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'app-owns.json');
+  const asked = t.mock.method(A, 'owns', () => true);
+  const app = { pid: process.pid, at: Date.now() };
+  assert.equal(A.ownsRecent(app, file), true);
+  assert.equal(A.ownsRecent(app, file), true);
+  assert.equal(asked.mock.callCount(), 1, 'the second answer comes from the file');
+  assert.equal(A.ownsRecent(app, file, 0), true);
+  assert.equal(asked.mock.callCount(), 2, 'an answer older than the limit is asked again');
+  assert.equal(A.ownsRecent({ pid: 2147483646, at: Date.now() }, file), false, 'a process that is gone');
+  assert.equal(A.ownsRecent({ pid: process.pid }, file), false, 'a record with no time');
+  assert.equal(asked.mock.callCount(), 2);
+});

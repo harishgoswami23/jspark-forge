@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawnSync, execFileSync, execFile } = require('node:child_process');
 
 const FORGE = path.join(__dirname, '..', 'scripts', 'forge.js');
 const G = require('../scripts/lib/graph-run');
@@ -246,4 +246,78 @@ test('a graph with a working-copy step does not start on a detached HEAD', () =>
   git(dir, 'checkout', '-q', '--detach');
   assert.equal(cli(dir, 'start', 'g'), 'Build graph g uses separate working copies, which need a branch. Check out a branch and start it again.\n');
   assert.equal(fs.existsSync(path.join(dir, '.jspark-forge', 'state', 'graph-g.json')), false);
+});
+
+test('done with changes in the main copy is refused with their names; commit them and report the step again', () => {
+  const dir = project(ONE, { 'a.txt': 'start\n' });
+  cli(dir, 'start', 'g'); cli(dir, 'next', 'g'); helper(dir);
+  const sha = commit(wtDir(dir, 'build-core'), { 'core.txt': 'core\n' });
+  write(path.join(dir, 'a.txt'), 'stray\n');
+  const out = report(dir, 'build-core', { core_commit: sha });
+  assert.equal(out, 'Refused: the main copy has changes that are not committed: a.txt; commit or remove them in the main copy, then report the step again. Nothing was recorded; the working copy is kept.\n');
+  assert.equal(st(dir).steps['build-core'].state, 'running');
+  assert.equal(fs.existsSync(wtDir(dir, 'build-core')), true);
+  commit(dir, { 'a.txt': 'kept\n' });
+  assert.match(report(dir, 'build-core', { core_commit: sha }), /^build-core done\./);
+});
+
+test('a builder commit that changes a build graph file fails the step and nothing reaches the main copy', () => {
+  const dir = project(ONE);
+  cli(dir, 'start', 'g'); cli(dir, 'next', 'g'); helper(dir);
+  const copy = wtDir(dir, 'build-core');
+  write(path.join(copy, '.jspark-forge', 'graphs', 'g.md'), '# changed\n');
+  git(copy, 'add', '-f', '.jspark-forge/graphs/g.md'); git(copy, 'commit', '-qm', 'graph');
+  const base = git(dir, 'rev-parse', 'main');
+  const out = report(dir, 'build-core', { core_commit: git(copy, 'rev-parse', 'HEAD') });
+  assert.match(out, /^build-core failed: the builder changed a build graph file; a builder never changes those: \.jspark-forge\/graphs\/g\.md\. Its working copy is kept: /);
+  assert.equal(st(dir).steps['build-core'].state, 'failed');
+  assert.equal(git(dir, 'rev-parse', 'main'), base);
+  assert.equal(fs.readFileSync(path.join(dir, '.jspark-forge', 'graphs', 'g.md'), 'utf8'), ONE);
+});
+
+test('a project in a subfolder of its repository: install, hand-out and report use the project folder in the copy', () => {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'forge graph sub-'));
+  git(top, 'init', '-q', '-b', 'main'); git(top, 'config', 'user.email', 'me@example.com'); git(top, 'config', 'user.name', 'me');
+  git(top, 'config', 'core.autocrlf', 'false');
+  const dir = path.join(top, 'app');
+  commit(top, { '.gitignore': '.jspark-forge/\n', 'app/package.json': '{}\n', 'app/setup.js': "require('fs').writeFileSync(process.env.FLAG, process.cwd());\n" }, 'start');
+  fs.mkdirSync(path.join(dir, '.jspark-forge', 'state'), { recursive: true });
+  require('../scripts/lib/paths').markOwn(dir);
+  write(path.join(dir, '.jspark-forge', 'graphs', 'g.md'), graph(step('build-core', '- install: node setup.js\n- manifest: package.json\n- gives: notes_path\n')));
+  const extra = { FLAG: path.join(dir, '.jspark-forge', 'flag') };
+  cli(dir, 'start', 'g');
+  const out = run(dir, ['next', 'g'], { extra });
+  assert.match(out, /branch forge\/g\/build-core: .*worktrees\/g-build-core\/app\. Commit there; .*installed with "node setup\.js"/);
+  const work = path.join(wtDir(dir, 'build-core'), 'app');
+  assert.equal(path.basename(fs.readFileSync(extra.FLAG, 'utf8')), 'app');
+  helper(dir);
+  const sha = commit(work, { 'notes.txt': 'n\n' });
+  assert.match(report(dir, 'build-core', { core_commit: sha, notes_path: 'notes.txt' }), /^build-core done\./);
+  assert.equal(fs.existsSync(path.join(dir, 'notes.txt')), true);
+});
+
+test('three builders report at the same moment: all accepted, one line of commits, nothing lost', async () => {
+  const many = {};
+  for (let i = 0; i < 300; i++) many[`src/f${i}.txt`] = `${i}\n`;
+  const dir = project(graph(step('build-a'), step('build-b'), step('build-c')), many);
+  cli(dir, 'start', 'g'); cli(dir, 'next', 'g'); cli(dir, 'next', 'g');
+  const ids = ['build-a', 'build-b', 'build-c'];
+  const shas = ids.map((id, i) => {
+    helper(dir, `a${i}`);
+    const files = {};
+    for (let k = 0; k < 40; k++) files[`${id}/f${k}.txt`] = `${k}\n`;
+    const sha = commit(wtDir(dir, id), files, id);
+    write(path.join(dir, '.jspark-forge', 'state', `report-${id}.json`), JSON.stringify({ [`${id.slice(6)}_commit`]: sha }));
+    return sha;
+  });
+  const outs = await Promise.all(ids.map(id => new Promise(res => execFile(process.execPath,
+    [FORGE, 'graph', 'done', 'g', id, '--from', `.jspark-forge/state/report-${id}.json`], { cwd: dir, encoding: 'utf8', env: env(dir, '') }, (e, o) => res(o)))));
+  ids.forEach((id, i) => assert.match(outs[i], new RegExp(`^${id} done\\.`), outs.join('')));
+  assert.equal(git(dir, 'log', '--merges', '--oneline', 'main'), '');
+  assert.deepEqual(git(dir, 'log', '--format=%s', 'main').split('\n').sort(), ['build-a', 'build-b', 'build-c', 'start']);
+  for (const id of ids) {
+    assert.equal(st(dir).steps[id].state, 'done');
+    assert.equal(fs.existsSync(path.join(dir, id, 'f39.txt')), true);
+  }
+  assert.equal(git(dir, 'status', '--porcelain'), '');
 });

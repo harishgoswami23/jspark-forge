@@ -162,7 +162,7 @@ Fields: `start:` (one simple command), `url:`, optional `shots:` (paths under th
 
 - Skill `skills/make/SKILL.md`: the loop for Claude (start, run the plan graph, `make graph`, run the build graph,
   `make finish`), written like `skills/build/SKILL.md`.
-- `forge.js make start|graph|status|finish|stop <name>`.
+- `forge.js make start|check|graph|status|finish|stop <name>`.
 - `make finish`: prints the summary (app link, screenshots, assumptions, review verdict, time and tokens) and the
   exact `git push` and `gh pr create` commands when a GitHub remote exists; Claude runs them. Asked for, not enforced.
 - An empty folder: `make start` runs `git init` and makes a first empty commit (worktrees need one).

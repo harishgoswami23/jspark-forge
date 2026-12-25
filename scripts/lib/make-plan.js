@@ -35,7 +35,7 @@ const oneLine = v => typeof v === 'string' && !!v.trim() && !/[\x00-\x1f\u2028\u
 const relative = p => oneLine(p) && !/^([\\/]|[A-Za-z]:)/.test(p) && !p.split(/[\\/]/).includes('..');
 // What a pattern can reach, as far as it can be told: its text before the first wildcard, without letter case.
 const prefix = p => p.trim().replace(/\\/g, '/').split('/').filter(x => x && x !== '.').join('/')
-  .concat(/[\\/]$/.test(p) ? '/' : '').toLowerCase().split(/[*?[{]/)[0];
+  .concat(/[\\/]$/.test(p) ? '/' : '').toLowerCase().split(/[*?[{]|[+@!]?\(/)[0]; // "+(", "@(", "!(" and "(": extended patterns; a plain "@scope" folder is a name
 
 // Every track a track comes after, directly or through others.
 function before(byId, id) {

@@ -885,7 +885,8 @@ says so.
   at the url. `make stop <name>` stops the app; a new session's start note says it is still running.
 
 **Hooks inside a working copy.** The block list, read-only folders and the decisions shown before an edit apply to a
-file under `.jspark-forge/worktrees/<x>/` as to the same path in the main copy.
+file under `.jspark-forge/worktrees/<x>/` as to the same path in the main copy. The limit: the guard on JSPARK Forge's
+own record is a text check, and a command it cannot read clearly is refused.
 
 **Board.** One static page, `.jspark-forge/board.html`, rewritten on every change of a graph's record, reloading every
 5 seconds, with no server and no script. It shows only what the record says: every make run (until `make stop`) with

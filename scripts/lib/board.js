@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const paths = require('./paths');
 const fsx = require('./fsx');
+const app = require('./app-step');
 
 const RELOAD_S = 5;
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
@@ -19,7 +20,6 @@ const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } c
 const list = v => (Array.isArray(v) ? v : []);
 const num = v => (Number.isFinite(v) ? v : null);
 const text = v => (v ? String(v) : '');
-const alive = pid => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // ---------- the record -> the model ----------
 function record(dir, name) {
@@ -53,8 +53,37 @@ function graphModel(name, r) {
   return { name, state, minutes: sum('minutes'), tokens: sum('tokens'), steps };
 }
 
+const two = v => String(v).padStart(2, '0');
+const stamp = at => { const d = new Date(at); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+
+// One graph change taken over during a run, in a sentence.
+function adopted(a) {
+  const cmds = c => list(c).join(', ') || 'no command';
+  const parts = list(a.gates).map(g => `${g.id} (was: ${cmds(g.was)}; now: ${cmds(g.now)})`);
+  if (list(a.added).length) parts.push(`added: ${a.added.join(', ')}`);
+  if (list(a.removed).length) parts.push(`removed: ${a.removed.map(x => x.id).join(', ')}`);
+  if (list(a.reset).length) parts.push(`run again: ${a.reset.join(', ')}`);
+  return `Changed while running, taken over without anyone’s approval at ${stamp(a.at)}: ${parts.join('; ') || 'steps changed'}`;
+}
+
+// What happened in graph records that a plain "done" would hide: graph files taken over while running, flaky checks and
+// fix rounds. One line each; make's summary lists the same lines.
+function changes(records) {
+  const out = [];
+  for (const r of records) {
+    out.push(...list(r.adopted).map(adopted));
+    for (const [id, st] of Object.entries(r.steps)) {
+      const names = list(st.flaky);
+      if (names.length) out.push(`Flaky in ${id}: ${names.slice(0, 10).join('; ')}${names.length > 10 ? ` (+${names.length - 10} more)` : ''}`);
+      else if (st.flakyUnnamed) out.push(`Flaky in ${id}: the command failed and then passed unchanged (the test names could not be read)`);
+      if (st.fixRounds > 0) out.push(`Fix rounds for ${id}: ${st.fixRounds}`);
+    }
+  }
+  return out;
+}
+
 // The app's address: from the app step once it passed (and only then); from the make record when no graph has one.
-function appOf(m, records) {
+function appOf(m, records, asked) {
   let found = null;
   let hasStep = false;
   for (const r of records) {
@@ -65,13 +94,19 @@ function appOf(m, records) {
     }
   }
   if (!hasStep) found = m.app;
-  return found && found.url ? { url: String(found.url), running: alive(found.pid) } : null;
+  if (!found || !found.url) return null;
+  // Asking starts a program: once per process in one redraw.
+  const key = `${found.pid}:${found.at}`;
+  if (!asked.has(key)) asked.set(key, app.ownsRecent(found, asked.file));
+  return { url: String(found.url), running: asked.get(key) };
 }
 
 function collect(dir) {
   let files = [];
   try { files = fs.readdirSync(stateDir(dir)); } catch { /* no record yet */ }
   const used = new Set();
+  const asked = new Map();
+  asked.file = path.join(stateDir(dir), 'app-owns.json'); // the answer is kept for a minute: asking is slow
   const makes = files.filter(f => /^make-.+\.json$/.test(f))
     .map(f => readJson(path.join(stateDir(dir), f)))
     .filter(m => m && m.name && !m.closed)
@@ -81,7 +116,8 @@ function collect(dir) {
       found.forEach(([n]) => used.add(n));
       return {
         name: String(m.name), idea: text(m.idea), state: text(m.state), startedAt: num(m.startedAt), endedAt: num(m.endedAt),
-        app: appOf(m, found.map(([, r]) => r)),
+        app: appOf(m, found.map(([, r]) => r), asked),
+        changes: changes(found.map(([, r]) => r)),
         assumptions: list(m.assumptions).map(String), openFindings: list(m.openFindings).map(String),
         graphs: found.map(([n, r]) => graphModel(n, r)),
       };
@@ -175,7 +211,8 @@ function appHtml(app) {
 function makeHtml(m) {
   const sum = key => Math.round(m.graphs.reduce((a, g) => a + g[key], 0) * 10) / 10;
   const tone = { done: 'good', 'done with open findings': 'warn', stopped: 'bad' }[m.state];
-  const notes = noteList('Assumptions', m.assumptions) + noteList('Open findings', m.openFindings);
+  const notes = noteList('Assumptions', m.assumptions) + noteList('Open findings', m.openFindings) +
+    noteList('Changes and retries', m.changes);
   return `<section class="build"><h2 dir="auto">${esc(m.idea || m.name)}</h2>` +
     `<div class="facts">${pill(m.state.charAt(0).toUpperCase() + m.state.slice(1), tone)}${figures(sum('minutes'), sum('tokens'))}</div>${appHtml(m.app)}` +
     `${m.graphs.map(graphHtml).join('')}${notes ? `<div class="notes">${notes}</div>` : ''}</section>`;
@@ -203,4 +240,4 @@ function write(dir) {
   } catch { return null; }
 }
 
-module.exports = { collect, render, write };
+module.exports = { collect, render, write, changes };

@@ -30,7 +30,7 @@ function exclude(dir) {
   const file = git(dir, 'rev-parse', '--git-path', 'info/exclude');
   if (!file.ok) return;
   const target = path.resolve(dir, file.out);
-  const line = `${git(dir, 'rev-parse', '--show-prefix').out}.jspark-forge/worktrees/`; // prefix: a project in a subfolder
+  const line = `${prefixOf(dir)}.jspark-forge/worktrees/`; // prefix: a project in a subfolder
   let text = '';
   try { text = fs.readFileSync(target, 'utf8'); } catch { /* not there yet */ }
   if (text.split(/\r?\n/).includes(line)) return;
@@ -43,13 +43,21 @@ const onBranch = (wtPath, branch) => {
   return top.ok && paths.normPath(top.out) === paths.normPath(wtPath) && runBranchOf(wtPath) === branch;
 };
 
-// -> { ok: true, path, branch, base, reused } | { ok: false, reason }. base: the commit the copy started from.
+// The project's own folder below the repository's top, '' or ending in "/".
+const prefixOf = dir => git(dir, 'rev-parse', '--show-prefix').out;
+
+// -> { ok: true, path, work, branch, base, reused } | { ok: false, reason }. base: the commit the copy started from.
+// path: the copy's top, for git. work: the project's folder in it (the same, unless the project is in a subfolder).
 function create(dir, graph, step, runBranch, keptBase) {
   try {
     const wtPath = path.join(paths.repoForgeDir(dir), 'worktrees', `${graph}-${step}`);
     const branch = `forge/${graph}/${step}`;
     const startedAt = () => keptBase || git(dir, 'merge-base', runBranch, branch).out;
-    const made = (base, reused) => ({ ok: true, path: wtPath, branch, base, reused });
+    const made = (base, reused) => {
+      const work = path.resolve(wtPath, prefixOf(dir)); // no "/" at the end
+      fs.mkdirSync(work, { recursive: true }); // a project folder with nothing committed yet
+      return { ok: true, path: wtPath, work, branch, base, reused };
+    };
     if (fs.existsSync(wtPath)) {
       if (!onBranch(wtPath, branch)) {
         return { ok: false, reason: `${wtPath} is there but is not a working copy on branch ${branch}; finish or remove what is in it, then try again` };
@@ -110,11 +118,35 @@ function install(wtPath, cmd, manifest, { shell, log, timeoutMs = 180000 } = {})
   }
 }
 
-// -> { ok: true, head, rebased } | { ok: false, kind: branch|dirty|empty|conflict|git, reason, files }.
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// One take-over at a time: while one moves the run branch, the main copy's files look like changes to another.
+function oneAtATime(dir, fn) {
+  const file = path.resolve(dir, git(dir, 'rev-parse', '--git-path', 'forge-accept.lock').out || '.git/forge-accept.lock');
+  const until = Date.now() + 120000;
+  let fd = null;
+  while (fd === null) {
+    try { fd = fs.openSync(file, 'wx'); } catch (e) {
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
+      try { // a lock left by a report that was killed
+        const pid = Number(fs.readFileSync(file, 'utf8'));
+        if ((pid > 0 && !alive(pid)) || Date.now() - fs.statSync(file).mtimeMs > 300000) fs.unlinkSync(file);
+      } catch { /* gone */ }
+      if (Date.now() >= until) throw new Error('another report is still being taken over; report again');
+      sleep(50);
+    }
+  }
+  try { fs.writeSync(fd, String(process.pid)); return fn(); } finally {
+    try { fs.closeSync(fd); fs.unlinkSync(file); } catch { /* gone */ }
+  }
+}
+const named = files => files.slice(0, 10).join(', ');
+
+// -> { ok: true, head, rebased } | { ok: false, kind, reason, files }.
+// kind: branch|dirty|empty|main-dirty|conflict|touches-graphs|git.
 function accept(dir, wt, runBranch) {
   const no = (kind, reason, files = []) => ({ ok: false, kind, reason, files });
   const offBranch = () => no('branch', `the main copy is not on branch ${runBranch}; check it out, then report again`);
-  try {
+  const take = () => {
     if (!runBranch || runBranchOf(dir) !== runBranch) return offBranch();
     if (!fs.existsSync(wt.path) || !onBranch(wt.path, wt.branch)) {
       return no('git', `${wt.path} is not a working copy on branch ${wt.branch}; put it back on that branch, then report again`);
@@ -123,10 +155,18 @@ function accept(dir, wt, runBranch) {
     if (!status.ok) return no('git', `git status failed in ${wt.path}: ${said(status)}`);
     if (status.out) {
       const files = lines(status.out).map(l => l.slice(3).replace(/^"|"$/g, ''));
-      return no('dirty', `there are uncommitted changes in ${wt.path}: ${files.slice(0, 10).join(', ')}; commit them there`, files);
+      return no('dirty', `there are uncommitted changes in ${wt.path}: ${named(files)}; commit them there`, files);
     }
     const nothing = () => no('empty', `nothing was committed in ${wt.path}; commit the work there`);
     if (sha(wt.path, 'HEAD') === wt.base) return nothing();
+    // What is not committed in the main copy would stay behind, and a later commit there would pick it up.
+    const own = `${prefixOf(dir)}.jspark-forge/`;
+    const main = git(dir, 'status', '--porcelain', '--untracked-files=no', '--no-renames');
+    if (!main.ok) return no('git', `git status failed in the main copy: ${said(main)}`);
+    const stray = lines(main.out).map(l => l.slice(3).replace(/^"|"$/g, '')).filter(f => !f.startsWith(own));
+    if (stray.length) {
+      return no('main-dirty', `the main copy has changes that are not committed: ${named(stray)}; commit or remove them in the main copy, then report the step again`, stray);
+    }
 
     let rebased = false, last = null;
     for (let round = 0; round < 3; round++) {
@@ -146,6 +186,11 @@ function accept(dir, wt, runBranch) {
         rebased = true;
         head = sha(wt.path, 'HEAD');
       }
+      // The gate commands live in the graph files: a change to them never comes in with a builder's work.
+      const changed = git(wt.path, 'diff', '--name-only', '--no-renames', tip, head);
+      if (!changed.ok) return no('git', `what ${wt.branch} changes could not be read: ${said(changed)}`);
+      const graphs = lines(changed.out).filter(f => f.toLowerCase().startsWith(`${own}graphs/`.toLowerCase()));
+      if (graphs.length) return no('touches-graphs', `the builder changed a build graph file; a builder never changes those: ${named(graphs)}`, graphs);
       last = git(dir, '-c', 'merge.autoStash=false', 'merge', '--ff-only', wt.branch);
       if (last.ok) return { ok: true, head, rebased };
       // Go round again only when something else moved meanwhile: the run branch, or a lock another git holds.
@@ -155,6 +200,9 @@ function accept(dir, wt, runBranch) {
       }
     }
     return no('git', `${runBranch} could not be moved forward to ${wt.branch}: ${said(last)}`);
+  };
+  try {
+    return oneAtATime(dir, take);
   } catch (e) {
     return no('git', `the work could not be taken over: ${e.message}`);
   }

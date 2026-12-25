@@ -106,7 +106,7 @@ test('the idea and every other value from a record are shown as text, never as H
 
 test('the app link appears only when the app step passed', () => {
   const dir = project();
-  const app = { pid: process.pid, url: 'http://localhost:4173/' };
+  const app = { pid: process.pid, at: Date.now(), url: 'http://localhost:4173/' };
   make(dir, 'todo', {});
   const state = (st, more) => { graph(dir, 'todo-build', [['app', 'app', st, more]]); return page(dir); };
   assert.ok(state('done', { app }).includes('<a class="open" href="http://localhost:4173/">Open the app: http://localhost:4173/</a>'));
@@ -219,6 +219,7 @@ test('the board shows only what the record says: collect of a hand-written recor
     makes: [{
       name: 'todo', idea: 'a todo list', state: 'building', startedAt: since, endedAt: null, app: null,
       assumptions: ['one'], openFindings: [],
+      changes: [],
       graphs: [{ name: 'todo-build', state: 'open', minutes: 2.5, tokens: 1000, steps: [
         step({ id: 'a', kind: 'agent', helper: 'builder', column: 'Done', minutes: 2.5, tokens: 1000, note: 'kept' }),
         step({ id: 'b', kind: 'agent', helper: 'builder', column: 'Working', since }),
@@ -227,4 +228,37 @@ test('the board shows only what the record says: collect of a hand-written recor
     }],
     graphs: [],
   });
+});
+
+test('a live process that is not the app of the record gives no link', () => {
+  const dir = project();
+  const app = { pid: process.pid, at: Date.now() - 50 * 60000, url: 'http://localhost:4173/' };
+  graph(dir, 'todo-build', [['app', 'app', 'done', { app }]], { finished: AT });
+  make(dir, 'todo', {});
+  const html = page(dir);
+  assert.match(html, /The app is not running/);
+  assert.doesNotMatch(html, /href="http:\/\/localhost:4173/);
+});
+
+test('one redraw asks about the same process once', t => {
+  const dir = project();
+  const app = { pid: process.pid, at: Date.now(), url: 'http://localhost:4173/' };
+  make(dir, 'todo', { app });
+  make(dir, 'other', { app });
+  const asked = t.mock.method(require('../scripts/lib/app-step'), 'owns', () => true);
+  assert.equal((page(dir).match(/href="http:\/\/localhost:4173/g) || []).length, 2);
+  assert.equal(asked.mock.callCount(), 1);
+});
+
+test('what changed during a run, flaky checks and fix rounds are listed with the other notes', () => {
+  const dir = project();
+  graph(dir, 'todo-build', [['tests', 'gate', 'done', { flaky: ['adds <two>'], fixRounds: 2 }]], {
+    finished: AT, adopted: [{ at: AT, reset: ['tests'], added: [], removed: [], gates: [{ id: 'tests', was: ['npm test'], now: ['true'] }] }],
+  });
+  make(dir, 'todo', {});
+  const html = page(dir);
+  assert.match(html, /<h3>Changes and retries<\/h3>/);
+  assert.match(html, /Changed while running, taken over without anyone’s approval at 2026-12-25 14:05: tests \(was: npm test; now: true\); run again: tests/);
+  assert.match(html, /Flaky in tests: adds &lt;two&gt;/);
+  assert.match(html, /Fix rounds for tests: 2/);
 });

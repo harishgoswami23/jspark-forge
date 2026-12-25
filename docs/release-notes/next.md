@@ -14,6 +14,7 @@ machine. With a GitHub remote it ends in a pull request. Nothing is deployed.
 ## New in build graphs
 
 A graph that uses none of this behaves as before.
+An older graph file that carries a stray `- on_fail:`, `- if_file:`, `- install:`, `- manifest:`, `- fix_rounds:` or `- worktree:` line now gets a validation error or new behaviour.
 
 - `- worktree: yes`: a step works in its own git worktree; its commit reaches your branch by fast-forward only.
   `- install:` and `- manifest:` set the copy up.
@@ -30,4 +31,4 @@ A graph that uses none of this behaves as before.
   list still applies.
 - A builder is asked to stay in its working copy; JSPARK Forge cannot force it.
 - A folder that is not in git gets a first commit of everything its ignore file does not leave out.
-- The app keeps its port until `make stop <name>` or a restart.
+- The app keeps its port until `make stop <name>` or a restart; a second run is refused while it is live.

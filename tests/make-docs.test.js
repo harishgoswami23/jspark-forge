@@ -40,3 +40,16 @@ test('the next release notes say they are not released and name what is new', ()
   assert.ok(s.startsWith('# Next release (not released yet)\n'));
   for (const w of [/\bmake\b/, /worktree/, /on_fail/, /`app`/, /board/]) assert.match(s, w);
 });
+
+test('the docs say what a second run needs, how far the record guard goes and that there is a make check', () => {
+  const flat = s => s.replace(/\s+/g, ' ');
+  const readme = flat(section(read('README.md'), HEADING));
+  assert.match(readme, /second run.*make stop <name>/);
+  const spec = read('docs', 'spec.md');
+  const make = flat(spec.slice(spec.indexOf('\n### 5.10a Make')));
+  for (const s of [readme, make]) assert.match(s, /text check.*cannot read clearly is refused/);
+  assert.ok(read('docs', 'superpowers', 'specs', '2026-12-25-make-design.md').includes('forge.js make start|check|graph|status|finish|stop <name>'));
+  const notes = read('docs', 'release-notes', 'next.md').split('\n').find(l => l.includes('older graph file'));
+  assert.ok(notes, 'the line about older graph files');
+  for (const w of ['on_fail', 'if_file', 'install', 'manifest', 'fix_rounds', 'worktree']) assert.ok(notes.includes(w), w);
+});

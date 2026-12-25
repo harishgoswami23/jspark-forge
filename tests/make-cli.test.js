@@ -441,3 +441,115 @@ test('a new session says the app is still running', { skip }, async () => {
     assert.deepEqual(M.running(dir), []);
   } finally { A.stop(app.pid); }
 });
+
+// ---------- the review of make ----------
+// Records a run that has finished, with the given app.
+function finishedRun(app, more) {
+  const run = planned();
+  make(run.dir, 'graph', run.name);
+  built(run.dir, run.name, { app });
+  if (more) {
+    const file = at(run.dir, 'state', `graph-${run.name}-build.json`);
+    const s = json(file);
+    more(s);
+    fs.writeFileSync(file, JSON.stringify(s));
+  }
+  return { ...run, out: make(run.dir, 'finish', run.name) };
+}
+
+test('a live process that is not the app is reported as not running and is not stopped', { skip }, async () => {
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
+  other.unref();
+  try {
+    const { dir, name, out } = finishedRun({ pid: other.pid, at: Date.now() - 50 * 60000 });
+    assert.match(out, /App: not running now \(it was started at http:/);
+    assert.match(make(dir, 'status', name), /App: not running now/);
+    assert.deepEqual(M.running(dir), []);
+    assert.doesNotMatch(hook(dir, 'SessionStart', {}).stdout, /is still running/);
+    assert.match(board(dir), /The app is not running/);
+    assert.match(make(dir, 'stop', name), /No app of this run is running\./);
+    assert.ok(A.alive(other.pid), 'the unrelated process was killed');
+  } finally { A.stop(other.pid); try { other.kill(); } catch { /* gone */ } }
+});
+
+test('make start is refused while the app of an earlier run is live, naming make stop', { skip }, async () => {
+  const s = await server(temp());
+  try {
+    const { dir, name } = finishedRun(s);
+    const out = make(dir, 'start', 'Another thing');
+    assert.match(out, new RegExp(`^The app of make run ${name} is still running at ${s.url} \\(process ${s.pid}\\), so make did not start\\. Stop it first: node ".*forge\\.js" make stop ${name}\\n$`));
+    assert.equal(git(dir, 'branch', '--list', 'make/*').split('\n').length, 1);
+    make(dir, 'stop', name);
+    assert.ok(await gone(s.pid));
+    assert.match(make(dir, 'start', 'Another thing'), /Make run another-thing started/);
+  } finally { A.stop(s.pid); }
+});
+
+test('the summary names what was taken over, flaky checks and fix rounds', { skip }, () => {
+  const { dir, name, out } = finishedRun({}, s => {
+    s.adopted = [{ at: Date.now(), reset: ['tests'], added: ['extra'], removed: [], gates: [{ id: 'tests', was: ['node check.js'], now: ['true'] }] }];
+    s.steps.tests.flaky = ['adds two'];
+    s.steps['tests-final'].flakyUnnamed = true;
+    s.steps.tests.fixRounds = 2;
+    s.steps.app.fixRounds = 1;
+  });
+  const sum = read(at(dir, 'make', name, 'summary.md'));
+  assert.ok(out.startsWith(sum), out);
+  assert.match(sum, /Changes and retries:\n- Changed while running, taken over without anyone’s approval at [\d :-]+: tests \(was: node check\.js; now: true\); added: extra; run again: tests\n/);
+  assert.match(sum, /- Flaky in tests: adds two\n/);
+  assert.match(sum, /- Flaky in tests-final: the command failed and then passed unchanged/);
+  assert.match(sum, /- Fix rounds for tests: 2\n/);
+  assert.match(sum, /- Fix rounds for app: 1\n/);
+  assert.match(board(dir), /Changed while running/);
+});
+
+test('a run where nothing changed or failed has no such list', { skip }, () => {
+  const { dir, name } = finishedRun({});
+  assert.doesNotMatch(read(at(dir, 'make', name, 'summary.md')), /Changes and retries/);
+});
+
+test('free text in summary.md cannot mention a person, load an image or be HTML', { skip }, () => {
+  const bad = '@someone ![x](http://e.example/p.png) <img src=x> a`b [y](http://e.example)';
+  const run = planned(TRACKS({ assumptions: [bad] }), `A page ${bad}`);
+  const { dir, name } = run;
+  make(dir, 'graph', name);
+  built(dir, name, { open: [bad], app: { note: bad } });
+  const file = at(dir, 'state', `graph-${name}-build.json`);
+  const s = json(file);
+  s.steps.tests.note = bad;
+  s.steps.tests.flaky = [bad];
+  s.steps.review.outputs.verdict = bad;
+  fs.writeFileSync(file, JSON.stringify(s));
+  make(dir, 'finish', name);
+  const sum = read(at(dir, 'make', name, 'summary.md'));
+  assert.ok(sum.split('@someone').length >= 7, sum);
+  for (const line of sum.split('\n')) assert.equal((line.match(/`/g) || []).length % 2, 0, line);
+  const outside = sum.replace(/`[^`\n]*`/g, '');
+  for (const w of ['@', '![', '](', '<img', '<']) assert.ok(!outside.includes(w), `${w} in: ${outside}`);
+});
+
+test('make stop names the working copies and branches it leaves, with the command that removes each', { skip }, () => {
+  const { dir, name } = planned();
+  make(dir, 'graph', name);
+  graph(dir, 'next', `${name}-build`);
+  const copy = at(dir, 'worktrees', `${name}-build-build-core`);
+  assert.ok(fs.existsSync(copy), 'no working copy was made');
+  const out = make(dir, 'stop', name);
+  assert.match(out, new RegExp(`git worktree remove ".*/${name}-build-build-core"\\n`));
+  assert.ok(out.includes(`git branch -D forge/${name}-build/build-core\n`), out);
+  assert.ok(fs.existsSync(copy), 'the working copy was removed');
+  assert.notEqual(git(dir, 'branch', '--list', 'forge/*'), '');
+});
+
+test('a start branch with a character a command cannot safely hold: no pull request line, and why', { skip }, () => {
+  const { dir, name } = planned();
+  make(dir, 'graph', name);
+  built(dir, name);
+  git(dir, 'remote', 'add', 'origin', 'https://github.com/me/app.git');
+  const file = at(dir, 'state', `make-${name}.json`);
+  fs.writeFileSync(file, JSON.stringify(Object.assign(json(file), { startBranch: "it's" })));
+  const out = make(dir, 'finish', name);
+  assert.ok(out.includes(`\ngit push -u origin make/${name}\n`), out);
+  assert.doesNotMatch(out, /gh pr create/);
+  assert.match(out, /No pull request command: the name of the start branch holds a character other than letters, digits and \. _ \/ -/);
+});

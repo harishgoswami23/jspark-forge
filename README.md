@@ -443,6 +443,8 @@ What JSPARK Forge checks, what it guards, and what it can only ask for:
 
 ## Make: from an idea to a running app
 
+**Not released yet:** this is built on the `dev/make` branch and is not in v0.9.0.
+
 `/jspark-forge:make <idea>` takes one idea in plain words, in an empty folder or an existing project.
 
 - A planner writes a spec and a staged plan. You are asked nothing; what it had to assume is listed at the end.
@@ -468,6 +470,8 @@ make finish    summary: the app's link, screenshots, assumptions, open findings,
   commits them with a plain message and starts again, without asking you. It also refuses on a detached HEAD, while
   another make run is open (one at a time in a project), and in a repo set up as one you are reviewing (the line it
   prints names `/jspark-forge:init --mine`; JSPARK Forge never marks a repo as yours by itself).
+- **A second run.** A finished run leaves its app running on its port, so a second run first needs `make stop <name>`
+  for it: while that app is live, `make start` refuses and names the command, and Claude runs it and starts again.
 - **Your branch.** The work is on `make/<name>`, started from the commit you were on. The pull request is from it into
   the branch you started on.
 - **The end.** A run ends "done" or "done with open findings"; findings the second review finds still open are listed
@@ -516,7 +520,9 @@ removed.
 **The app.** The app step is refused when something already answers at the url. It fails, with the last lines of the
 log, when the command ends early or the url never answers. Screenshots are best effort: they use Playwright from the
 project or one `npx` already has, and without it the step says so and passes on the url check. The app is left running;
-`make stop <name>` stops it (ask Claude to run it), and a new session tells you it is still running.
+`make stop <name>` stops it (ask Claude to run it), and a new session tells you it is still running. A process is
+called the app, and stopped, only when its start time fits the run's record. `make stop` leaves working copies and
+`forge/` branches that are still there, and names the command that removes each.
 
 **The board.** `.jspark-forge/board.html` is one local page, rewritten on every change of a graph's record; it reloads
 itself every 5 seconds, with no server and no script. It shows each make run with both its graphs (until `make stop`)
@@ -533,7 +539,8 @@ your browser and prints its path.
 - A check passes on its command's real exit code, the app step only when the url answers, and a helper step needs
   evidence that a helper of the right kind ran.
 - The block list, and the decisions shown before an edit, apply to a file in a working copy as in the main one. An
-  `install` or `start` command the block list holds is not run.
+  `install` or `start` command the block list holds is not run. One limit: the guard on JSPARK Forge's own record is a
+  text check, and a command it cannot read clearly is refused.
 
 **Asked for**, not enforced:
 
