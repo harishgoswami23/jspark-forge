@@ -14,6 +14,7 @@ const paths = require('./paths');
 const G = require('./graph');
 const P = require('./preflight'); // v0.7: what must be true before a gate starts
 const R = require('./gate-results'); // v0.7: counts and failing test names read from a test runner's output
+const W = require('./worktree'); // make: separate working copies for builders
 
 const NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const STEP = G.ID;
@@ -69,9 +70,15 @@ function withLock(file, fn) {
     try { if (readText(lock) === token) fs.unlinkSync(lock); } catch { /* gone */ }
   }
 }
+// The board (make design, section 6) is drawn again after every change of a record, once its lock is let go. A board
+// that cannot be drawn never stops the run.
+const drawBoard = dir => { try { require('./board').write(dir); } catch { /* no board */ } };
 function update(dir, n, fn) {
   const f = stateFile(dir, n);
-  return withLock(f, () => { const s = readJson(f); if (!s) return fn(null); const r = fn(s); writeJson(f, s); return r; });
+  let wrote = false;
+  const out = withLock(f, () => { const s = readJson(f); if (!s) return fn(null); const r = fn(s); writeJson(f, s); wrote = true; return r; });
+  if (wrote) drawBoard(dir);
+  return out;
 }
 
 // ---------- the graph and its trust ----------
@@ -83,7 +90,11 @@ function load(dir, n) {
   const errs = G.validate(g, n);
   // v0.7: a gate's "retry:" line is a command too, so it is shown and trusted with the "run:" lines. A gate without
   // one keeps its old entry, so a graph trusted before v0.7 is not asked about again.
-  const runs = g.steps.filter(s => s.kind === 'gate').flatMap(s => s.run.concat(retryOf(s) ? [retryOf(s)] : []));
+  // A working copy's "install:" and an app's "start:" are commands JSPARK Forge runs too, so they are shown with them.
+  const installs = g.steps.filter(s => s.worktree === 'yes' && s.install).map(s => [s.id, s.install]);
+  const apps = g.steps.filter(s => s.kind === 'app').map(s => [s.id, s.start, s.url]);
+  const runs = g.steps.filter(s => s.kind === 'gate').flatMap(s => s.run.concat(retryOf(s) ? [retryOf(s)] : []))
+    .concat(installs.map(x => x[1]), apps.map(x => x[1]));
   // What TRUST GRAPH covers (re-review M6): the gate commands and which steps are gates and human steps, so dropping
   // a gate or a human step is a change the user is asked about.
   const guard = { gates: g.steps.filter(s => s.kind === 'gate').map(s => (retryOf(s) ? [s.id, s.run, retryOf(s)] : [s.id, s.run])), human: g.steps.filter(s => s.kind === 'human').map(s => s.id) };
@@ -93,6 +104,8 @@ function load(dir, n) {
   if (noAhead.length) guard.noAhead = noAhead;
   // "- lock: <name>" declares the graph safe to run beside graphs with another lock name: the person's call.
   if (g.lock) guard.lock = g.lock;
+  if (installs.length) guard.installs = installs;
+  if (apps.length) guard.apps = apps;
   // An approval given ahead holds only while every step is as it was: any change to the steps cancels it.
   let stepsHash = '';
   if (!errs.length) { try { stepsHash = sha(JSON.stringify(snapshot(g))); } catch { /* cannot be approved ahead */ } }
@@ -102,11 +115,22 @@ const retryOf = s => (s.retries && s.retries[0] && s.retries[0].value) || '';
 // The part of the graph a run depends on, copied into the run state at start.
 // v0.7: a gate's "before:" lines (already read into their fixed forms) and its "retry:" command.
 function snapshot(g) {
-  return { maxParallel: g.maxParallel, lock: g.lock || '', steps: g.steps.map(s => ({ id: s.id, kind: s.kind, helper: s.helper || '', brief: s.brief || '',
+  return { maxParallel: g.maxParallel, lock: g.lock || '', steps: g.steps.map(s => Object.assign({ id: s.id, kind: s.kind, helper: s.helper || '', brief: s.brief || '',
     needs: s.needs.slice(), gives: s.gives.slice(), after: s.after.slice(), steps: s.steps.slice(), run: s.run.slice(), say: s.say || '',
     estimate: s.estimate || '', ahead: s.kind === 'human' && s.ahead === 'no' ? 'no' : '',
     before: s.kind === 'gate' ? (s.before || []).map(b => P.parse(b.value)).filter(p => !p.error) : [],
-    retry: s.kind === 'gate' ? retryOf(s) : '' })) };
+    retry: s.kind === 'gate' ? retryOf(s) : '' }, makeKeys(s))) };
+}
+// Working copies, fix rounds and the app step: a key is there only when the step uses it, so the record and the steps'
+// hash of a graph without them are as they were.
+function makeKeys(s) {
+  const k = {};
+  if (s.worktree === 'yes') k.worktree = true;
+  if (k.worktree && s.install) Object.assign(k, { install: s.install, manifest: s.manifest });
+  if (s.if_file) k.ifFile = s.if_file;
+  if (s.on_fail) Object.assign(k, { onFail: s.on_fail, fixRounds: Number(s.fix_rounds || 2) });
+  if (s.kind === 'app') Object.assign(k, { start: s.start, url: s.url }, s.shots.length ? { shots: s.shots.slice() } : {});
+  return k;
 }
 // Trust (design-v0.4 2, review M1): { asked: { name: hash of what `start` showed }, trusted: { name: hash } }.
 // TRUST GRAPH <name> trusts only what was shown. A graph without commands needs no trust the first time, and its
@@ -175,6 +199,8 @@ function start(dir, n, sid) {
   const lost = dropChangedAhead(dir, n, L); // approvals given ahead for a graph that has changed since
   return `${startRun(dir, n, sid, L)}${lost.length && approvals(dir, sid) ? `${AHEAD_LOST(lost, 'the graph\'s steps changed since it was given')}\n` : ''}`;
 }
+// Installs and app starts do not run at a check step.
+const atChecks = L => (L.guard.installs || L.guard.apps ? '' : ' at its check steps');
 function startRun(dir, n, sid, L) {
   const ask = approvals(dir, sid);
   const unseen = !trusted(dir, n, L); // what TRUST GRAPH would be asked about
@@ -182,7 +208,7 @@ function startRun(dir, n, sid, L) {
     const before = trustOf(dir).trusted[n] !== undefined;
     withLock(trustFile(dir), () => { const t = trustOf(dir); t.asked[n] = L.runHash; writeJson(trustFile(dir), t); });
     const names = list => list.join(', ') || 'none';
-    return `${L.runs.length ? `Build graph ${n} will run these commands by itself at its check steps (you do not type them):\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : `Build graph ${n} runs no commands.\n`}` +
+    return `${L.runs.length ? `Build graph ${n} will run these commands by itself${atChecks(L)} (you do not type them):\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : `Build graph ${n} runs no commands.\n`}` +
       `${before ? `Its gates or human steps changed since it was last trusted; now gates: ${names(L.guard.gates.map(x => x[0]))}; human steps: ${names(L.guard.human)}.\n` : ''}` +
       `${L.guard.noAhead ? `Never approved ahead: ${L.guard.noAhead.join(', ')}.\n` : ''}` +
       `${L.guard.lock ? `Lock: ${L.guard.lock} (its helper steps and gates may run beside graphs that carry another lock name).\n` : ''}` +
@@ -190,6 +216,10 @@ function startRun(dir, n, sid, L) {
   }
   // Another open graph does not stop this one from starting: its helper steps and gates wait their turn at graph next.
   if (openNames(dir).includes(n)) { const s = readJson(stateFile(dir, n)); if (s && !s.stopped && !s.finished) return `Build graph ${n} is already running; continue with: node "${FORGE_JS}" graph next ${n}\n`; }
+  // Working copies start from the branch the person is on, and only that branch is moved forward.
+  const copies = L.g.steps.some(s => s.worktree === 'yes');
+  const branch = copies ? W.runBranchOf(dir) : '';
+  if (copies && !branch) return `Build graph ${n} uses separate working copies, which need a branch. Check out a branch and start it again.\n`;
   // Not with approvals off: nobody saw it, so turning them on must still ask.
   if (ask && trustOf(dir).trusted[n] === undefined) { // the first start of a graph without commands: what later edits are compared with
     withLock(trustFile(dir), () => { const t = trustOf(dir); if (t.trusted[n] === undefined) { t.trusted[n] = L.runHash; writeJson(trustFile(dir), t); } });
@@ -201,13 +231,15 @@ function startRun(dir, n, sid, L) {
   const ahead = takeAhead(dir, n, L);
   const rec = { name: n, hash: L.hash, runHash: L.runHash, owner: sid, lastSeen: now, startedAt: now, graph: snapshot(L.g), steps, evidence: [] };
   if (Object.keys(ahead).length) rec.ahead = ahead;
+  if (branch) rec.branch = branch;
   withLock(stateFile(dir, n), () => writeJson(stateFile(dir, n), rec));
   setOpen(dir, n, true);
+  drawBoard(dir);
   const others = openRuns(dir).filter(m => m !== n);
   const est = L.g.steps.filter(s => s.estimate).map(s => `${s.id}: ${clean(s.estimate, 60)}`);
   const carried = Object.keys(ahead).map(k => `${k} (${stamp(ahead[k].at)})`);
   const auto = !ask && (L.runs.length || unseen)
-    ? `${L.runs.length ? `Build graph ${n} will run these commands by itself at its check steps:\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : ''}` +
+    ? `${L.runs.length ? `Build graph ${n} will run these commands by itself${atChecks(L)}:\n${L.runs.map(r => `- ${r}`).join('\n')}\n` : ''}` +
       'Started without TRUST GRAPH because approvals are off ("- approvals: on" in .jspark-forge/rules.md brings the question back).\n'
     : '';
   return `${auto}Started build graph ${n} (${L.g.steps.length} steps).${est.length ? ` Estimates (estimate): ${est.join('; ')}.` : ''}\nNext: node "${FORGE_JS}" graph next ${n}\n` +
@@ -367,6 +399,69 @@ function preflightFor(dir, n, probes) {
   return out;
 }
 
+// ---------- separate working copies (make design, section 4) ----------
+const COPIES_PER_NEXT = 2; // an install may take 180 s, and one tool call waits 10 minutes at most
+const slashed = p => String(p).replace(/\\/g, '/');
+// Why an install command must not be run (null when it may). Without the caller's own check, anything the block list
+// would hold or ask about is not run.
+function heldByBlockList(dir, sid, cmd) {
+  try {
+    const rules = require('./rules').loadRules(dir);
+    const hits = require('./blocklist').check({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: dir, session_id: sid },
+      { projectDir: dir, home: require('os').homedir(), rules, branchOf: d => require('./git').headBranch(d) || '', repoRoot: paths.repoRoot(dir) }, { all: true });
+    return hits.length ? String(hits[0].reason || hits[0].id || 'held by the block list') : null;
+  } catch { return 'the block list could not check it'; }
+}
+// The mark stays while the last install in a copy has not succeeded, so that copy is installed again when reused.
+const installMark = (dir, n, id) => path.join(paths.forgeDir(dir), 'state', `install-${n}-${id}.failed`);
+function prepareOne(dir, n, x, st, branch, { shell, blocked }) {
+  const kept = st.worktree && !st.worktree.removed ? st.worktree.base : undefined;
+  const made = W.create(dir, n, x.id, branch, kept);
+  if (!made.ok) return made;
+  const mark = installMark(dir, n, x.id);
+  if (!x.install || (made.reused && !fs.existsSync(mark))) return Object.assign({ note: '' }, made);
+  fs.mkdirSync(path.dirname(mark), { recursive: true });
+  fs.writeFileSync(mark, '');
+  const why = blocked(x.install);
+  if (why) return { ok: false, reason: `install "${clean(x.install, 120)}" was not run (${clean(why, 200)})` };
+  const log = path.join(paths.forgeDir(dir), 'state', `installlog-${n}-${x.id}.log`);
+  const r = W.install(made.path, x.install, x.manifest, { shell, log });
+  if (!r.ok) return { ok: false, reason: r.note };
+  try { fs.unlinkSync(mark); } catch { /* none */ }
+  return Object.assign({ note: r.note }, made);
+}
+// The working copies graph next is about to hand out, made before the record is locked: a lock is taken over after
+// 10 s and an install takes longer. -> { <step>: { ok, path, branch, base, reused, note } | { ok: false, reason } }.
+// Nothing is made for a run that next() would not hand anything out of.
+function prepareFor(dir, n, { shell, blocked, sid, ask, takeover, L } = {}) {
+  const out = {};
+  try {
+    const s = readJson(stateFile(dir, n));
+    if (!s || !s.graph || s.stopped || s.finished || s.hash !== L.hash) return out;
+    if (s.owner !== sid && !takeover && Date.now() - (s.lastSeen || s.startedAt || 0) < OWNER_IDLE_MS) return out;
+    if (!s.graph.steps.some(x => x.worktree)) return out;
+    const all = Object.values(s.steps);
+    if (all.some(v => v.state === 'failed' && (ask || !v.refused))) return out;
+    const pct = planPct(dir, sid);
+    if ((pct !== null && pct >= 95) || busyOther(dir, n, s.graph.lock || '')) return out;
+    settle(s.graph, s); // on this copy only, as next() will see it
+    const deps = G.deps(s.graph);
+    const byId = new Map(s.graph.steps.map(x => [x.id, x]));
+    // An owner that changes interrupts the helpers under way, which then hold no place.
+    let free = s.graph.maxParallel - (s.owner === sid ? s.graph.steps.filter(x => x.kind === 'agent' && s.steps[x.id].state === 'running').length : 0);
+    let made = 0;
+    for (const x of G.order(s.graph).map(id => byId.get(id))) {
+      if (free <= 0 || made >= COPIES_PER_NEXT) break;
+      if (x.kind !== 'agent' || s.steps[x.id].state !== 'waiting' || !(deps.get(x.id) || []).every(d => s.steps[d].state === 'done')) continue;
+      free--;
+      if (!x.worktree) continue;
+      made++;
+      out[x.id] = prepareOne(dir, n, x, s.steps[x.id], s.branch || W.runBranchOf(dir), { shell, blocked });
+    }
+  } catch { /* the record could not be read: next() says so itself */ }
+  return out;
+}
+
 // The state of the code, as far as git can see it: the commit, the uncommitted changes to tracked files, and every
 // untracked file that git does not ignore, with its size and the time it was last written (a fix made in a new file
 // that was never added must not look like "no change": review of v0.7). JSPARK Forge's own folder is left out: its
@@ -479,6 +574,7 @@ function next(dir, n, sid, opts = {}) {
   if (L.error) return `${L.error}\n`;
   const ask = approvals(dir, sid);
   const pre = preflightFor(dir, n, opts.probes); // before the record is locked: these checks can take seconds
+  const copies = prepareFor(dir, n, { L, sid, ask, takeover: opts.takeover, shell: gateShell(), blocked: opts.blocked || (cmd => heldByBlockList(dir, sid, cmd)) });
   // One hand-out at a time for the whole project: what another graph is running is read and this graph's steps are
   // marked as running under the same lock.
   return withLock(runLockFile(dir), () => update(dir, n, s => {
@@ -507,7 +603,7 @@ function next(dir, n, sid, opts = {}) {
       if (was.length) out.push(`Interrupted in an earlier session: ${was.join(', ')}. Ask the user: run again (node "${FORGE_JS}" graph rerun ${n} <step>) or stop (node "${FORGE_JS}" graph stop ${n}).`);
     }
     s.lastSeen = Date.now();
-    if (accept) out.push(adopt(s, L, pre));
+    if (accept) out.push(adopt(dir, s, L, pre));
     const g = s.graph;
     settle(g, s);
     // A gate command that was refused (approvals off) does not stop the run at once: the rest goes on first.
@@ -577,15 +673,32 @@ function next(dir, n, sid, opts = {}) {
           continue;
         }
         if (running >= g.maxParallel) continue;
+        const copy = x.worktree ? copies[x.id] : null;
+        if (x.worktree && !copy) {
+          out.push(`Step ${x.id} is ready; its working copy is made first. Run graph next again.`);
+          continue;
+        }
+        if (copy && !copy.ok) {
+          st.state = 'failed'; st.reason = clean(copy.reason, 300);
+          out.push(`${lbl(x.id, 'agent')} failed: ${st.reason}. Show this to the user.`);
+          continue;
+        }
         if (pct === null && !unknownSaid) { out.push('Plan usage unknown: treated as under the limit.'); unknownSaid = true; }
         running++;
+        if (copy) st.worktree = { path: copy.path, branch: copy.branch, base: copy.base };
+        const where = copy ? ` Work only in this folder, a separate working copy on branch ${copy.branch}: ${slashed(copy.path)}. Commit there; do not push or merge.${copy.note ? ` In that folder: ${copy.note}.` : ''}` : '';
         st.state = 'running'; st.handedAt = Date.now();
         const inputs = x.needs.map(f => `${f}=${clean(outputs[f], 200)}`).join('; ');
         out.push(`${lbl(x.id, 'agent')}: use the Agent tool with subagent_type "jspark-forge:${x.helper}" and description "[graph ${n}/${x.id}] ${x.id}".` +
           `${x.brief ? ` Brief: ${clean(x.brief, 200)}.` : ''}${inputs ? ` Inputs: ${inputs}.` : ''} Return exactly: ${x.gives.length ? x.gives.join(', ') : 'nothing'}.` +
           ` Then write those fields as JSON with the Write tool to .jspark-forge/state/report-${x.id}.json and run, as a command of its own: node "${FORGE_JS}" graph done ${n} ${x.id} --from .jspark-forge/state/report-${x.id}.json` +
-          ` (if the step fails: node "${FORGE_JS}" graph fail ${n} ${x.id} "<reason>").`);
+          ` (if the step fails: node "${FORGE_JS}" graph fail ${n} ${x.id} "<reason>").${where}`);
       } else if (x.kind === 'gate') {
+        if (x.ifFile && !fs.existsSync(path.join(dir, x.ifFile))) {
+          st.state = 'done'; st.handedAt = st.doneAt = Date.now(); st.note = `skipped: ${x.ifFile} is not there`;
+          out.push(`Step ${x.id} was skipped: ${x.ifFile} is not in the project. Say so in your summary; then run graph next again.`);
+          continue;
+        }
         // v0.7: what the gate needs before it starts. Not met: it is not handed out, and nothing fails.
         // A gate with "before:" lines is never handed out unchecked: if it became ready only now (another command
         // finished a step in between), it is checked at the next graph next (review of v0.7).
@@ -632,7 +745,7 @@ function next(dir, n, sid, opts = {}) {
 // The changed graph file becomes the run's graph. A step keeps its state only if it is exactly as it was and nothing
 // it depends on runs again; so a gate only ever passes on the commands the graph file has now, and nothing built on an
 // older step counts. What was run before stays in the record, and the adoption is written into it. -> what to say.
-function adopt(s, L, pre) {
+function adopt(dir, s, L, pre) {
   const old = new Map(s.graph.steps.map(x => [x.id, x]));
   const graph = snapshot(L.g);
   const work = graph.steps.filter(x => x.kind !== 'parallel'); // a parallel step's state follows its steps (settle)
@@ -666,6 +779,7 @@ function adopt(s, L, pre) {
   };
   s.adopted = (s.adopted || []).concat([entry]);
   Object.assign(s, { graph, steps, hash: L.hash, runHash: L.runHash });
+  if (!s.branch && graph.steps.some(x => x.worktree)) s.branch = W.runBranchOf(dir);
   delete s.ahead;
   return `${adoptionText(entry)}. Approvals are off, so the new graph was accepted without TRUST GRAPH. Tell the user.`;
 }
@@ -702,8 +816,11 @@ function done(dir, n, id, file, sid) {
   let rep;
   try { rep = JSON.parse(fs.readFileSync(path.resolve(String(file || '')), 'utf8')); } catch { return 'Could not read the report file as JSON; nothing recorded.\n'; }
   if (!rep || typeof rep !== 'object' || Array.isArray(rep)) return 'The report must be a JSON object of the declared fields.\n';
+  const commitKey = k => /(^|_)commit$/.test(k);
+  // After a rebase the record holds the new commit; the builder's report still names the one it made.
+  const withCommit = sha1 => Object.fromEntries(Object.entries(rep).map(([k, v]) => [k, commitKey(k) ? sha1 : v]));
   const judge = st => {
-    if (st.state === 'done') return sameReport(rep, st) ? `${id} is already done; the same report is ignored.\n` : `Refused: ${id} was already reported with other values. Tell the user.\n`;
+    if (st.state === 'done') return sameReport(st.rebased ? withCommit(st.rebased.to) : rep, st) ? `${id} is already done; the same report is ignored.\n` : `Refused: ${id} was already reported with other values. Tell the user.\n`;
     if (st.state !== 'running') return `${id} is not running (not handed out yet); run node "${FORGE_JS}" graph next ${n} first.\n`;
     return null;
   };
@@ -713,29 +830,53 @@ function done(dir, n, id, file, sid) {
   if (extra.length) return `Refused: not declared: ${extra.join(', ')}. ${id} gives only: ${x.gives.join(', ') || 'nothing'}.\n`;
   const missing = x.gives.filter(k => !(k in rep));
   if (missing.length) return `Refused: missing: ${missing.join(', ')}.\n`;
+  const copy = x.worktree ? s0.steps[id].worktree : null;
   for (const k of x.gives) { // checked before the lock is taken: git can take a while
     const v = rep[k];
     if (!['string', 'number', 'boolean'].includes(typeof v) || String(v).length > MAX_VALUE) return `Refused: ${k} must be a short value (at most ${MAX_VALUE} characters).\n`;
     if (/(^|_)path$/.test(k)) {
       const abs = path.resolve(dir, String(v));
       const rel = path.relative(dir, abs);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(abs)) return `Refused: ${k} "${clean(v, 120)}" does not exist in the project.\n`;
+      const inCopy = copy && fs.existsSync(path.resolve(copy.path, String(v))); // not in the project until accepted
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !(fs.existsSync(abs) || inCopy)) return `Refused: ${k} "${clean(v, 120)}" does not exist in the project.\n`;
     }
-    if (/(^|_)commit$/.test(k) && (!/^[0-9a-f]{7,40}$/i.test(String(v)) || !git(dir, ['cat-file', '-e', `${v}^{commit}`]))) return `Refused: ${k} "${clean(v, 60)}" does not resolve to a commit.\n`;
+    if (commitKey(k) && (!/^[0-9a-f]{7,40}$/i.test(String(v)) || !git(dir, ['cat-file', '-e', `${v}^{commit}`]))) return `Refused: ${k} "${clean(v, 60)}" does not resolve to a commit.\n`;
   }
-  return update(dir, n, s => {
+  const noHelper = `Refused: no ${x.helper} helper ran since ${id} was handed out. Dispatch jspark-forge:${x.helper} for it first.\n`;
+  // A working copy is taken over by git, outside the record's lock; the helper is checked first, so nothing is moved
+  // for a report that would be refused.
+  let taken = null;
+  if (copy) {
+    if (!evidenceFor(s0, x.helper, s0.steps[id].handedAt || 0)) return noHelper;
+    const from = String(spawnSync('git', ['--no-optional-locks', 'rev-parse', 'HEAD'], { cwd: copy.path, encoding: 'utf8', timeout: 3000, windowsHide: true }).stdout || '').trim();
+    taken = W.accept(dir, copy, s0.branch);
+    if (!taken.ok && taken.kind !== 'conflict') return `Refused: ${taken.reason}. Nothing recorded; fix it and report again.\n`;
+    taken.from = from;
+  }
+  let accepted = false;
+  const said = (copy ? updatePatiently : update)(dir, n, s => {
     if (!s || s.startedAt !== s0.startedAt) return `Build graph ${n} was restarted while this report was checked; nothing recorded.\n`;
     seen(s, sid);
     const st = s.steps[id];
     const again = judge(st);
     if (again) return again;
     const ev = evidenceFor(s, x.helper, st.handedAt || 0);
-    if (!ev) return `Refused: no ${x.helper} helper ran since ${id} was handed out. Dispatch jspark-forge:${x.helper} for it first.\n`;
+    if (!ev) return noHelper;
     ev.used = id;
-    st.state = 'done'; st.doneAt = Date.now(); st.outputs = rep;
+    if (taken && !taken.ok) { // a rebase conflict: never resolved here; the copy is kept
+      st.state = 'failed'; st.reason = taken.reason;
+      return `${id} failed: ${st.reason}. Its working copy is kept: ${slashed(copy.path)}. The run is stopped. Show this to the user.\n`;
+    }
+    st.state = 'done'; st.doneAt = Date.now(); st.outputs = taken && taken.rebased ? withCommit(taken.head) : rep;
+    if (taken && taken.rebased) st.rebased = { from: taken.from, to: taken.head };
     st.minutes = Math.round((st.doneAt - (st.handedAt || st.doneAt)) / 6000) / 10;
+    accepted = !!taken;
     return `${id} done. Continue: node "${FORGE_JS}" graph next ${n}\n`;
   });
+  if (!accepted) return said;
+  if (!W.remove(dir, copy)) return `${said}Its working copy could not be removed and is still there: ${slashed(copy.path)}\n`;
+  updatePatiently(dir, n, s => { const st = s && s.steps[id]; if (st && st.worktree) st.worktree.removed = true; });
+  return said;
 }
 
 function fail(dir, n, id, reason, sid) {
@@ -780,6 +921,7 @@ function stop(dir, n, sid) {
   });
   if (typeof r === 'string') return r;
   setOpen(dir, n, false);
+  drawBoard(dir); // again: the graph is no longer open
   return r ? `Build graph ${n} stopped (its record is kept).\n${r.lost.length ? `${AHEAD_LOST(r.lost, 'the run was stopped')}\n` : ''}` : `Build graph ${n} has not started.\n`;
 }
 
@@ -836,6 +978,7 @@ function status(dir, n) {
   for (const [k, v] of Object.entries(s.steps)) {
     const earlier = v.state !== 'failed' && (s.adopted || []).some(a => a.reset.includes(k)) ? 'earlier: ' : ''; // from before it was reset
     lines.push(`- ${k}: ${stateWord(kinds.get(k), v)}${aheadOf(k, v)}${v.reason ? ` (${earlier}${v.reason})` : ''}${live(k, v)}${v.tokens ? `, ${v.tokens} tokens` : ''}${v.minutes ? `, ${v.minutes} min` : ''}`);
+    if (v.state === 'failed' && v.worktree && !v.worktree.removed && fs.existsSync(v.worktree.path)) lines.push(`    working copy kept: ${slashed(v.worktree.path)}`);
     for (const r of (v.runs || []).slice(-5)) lines.push(runLine(r));
     if (flakyText(v)) lines.push(`    flaky (failed, then passed with no change to the code; not fixed): ${flakyText(v)}`);
     const lastLog = (v.runs || []).map(r => r.log).filter(Boolean).pop();
