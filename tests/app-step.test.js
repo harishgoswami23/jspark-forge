@@ -285,3 +285,29 @@ test('a process that ended but was not yet noticed by its parent does not count 
   for (let i = 0; i < 50 && !dead; i++) { dead = !A.alive(child.pid); if (!dead) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']); }
   assert.equal(dead, true);
 });
+
+// The caller has just stopped an app on this address: its last process may hold the port a moment longer.
+test('freeMs: a port that is let go within the time is waited for, and the app starts', { skip }, async t => {
+  const a = await app(t);
+  const other = http.createServer((q, res) => { res.statusCode = 500; res.end(); });
+  await new Promise(r => other.listen(a.port, '127.0.0.1', r));
+  let closed = false;
+  const close = () => { if (!closed) { closed = true; other.closeAllConnections(); other.close(); } };
+  t.after(close);
+  setTimeout(close, 700);
+  const r = await a.start({ freeMs: 5000 });
+  assert.equal(r.ok, true, r.reason);
+  t.after(() => A.stop(r.pid));
+});
+
+test('freeMs: a port that stays taken is still refused after the time', { skip }, async t => {
+  const a = await app(t);
+  const other = http.createServer((q, res) => { res.statusCode = 500; res.end(); });
+  await new Promise(r => other.listen(a.port, '127.0.0.1', r));
+  t.after(() => { other.closeAllConnections(); other.close(); });
+  const began = Date.now();
+  const r = await a.start({ freeMs: 600 });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /^something already answers at /);
+  assert.ok(Date.now() - began >= 600);
+});

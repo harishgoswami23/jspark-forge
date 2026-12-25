@@ -1408,8 +1408,10 @@ async function app(dir, n, id, sid, opts = {}) {
     // An app this step started before would answer in place of the new one. A process number is used again, so only
     // one that is still that app is stopped.
     let left = '';
+    let stopped = false;
     if (earlier && A.alive(earlier.pid)) {
       if (A.owns(earlier)) {
+        stopped = true;
         A.stop(earlier.pid);
         for (let i = 0; i < 50 && A.alive(earlier.pid); i++) sleep(100);
       } else left = 'An earlier app of this step is recorded but its process is not that app any more; nothing was stopped.\n';
@@ -1421,6 +1423,7 @@ async function app(dir, n, id, sid, opts = {}) {
         A.stop(other.pid);
         for (let i = 0; i < 50 && A.alive(other.pid); i++) sleep(100);
         if (!A.alive(other.pid)) { // one that is still there keeps its port, which is said below
+          stopped = true;
           replaced = { step: x.replaces, pid: other.pid };
           left = `The app that ${x.replaces} started (process ${other.pid}) was stopped first.\n${left}`;
         }
@@ -1429,7 +1432,7 @@ async function app(dir, n, id, sid, opts = {}) {
     const log = path.join(paths.forgeDir(dir), 'state', `applog-${n}-${id}.log`);
     const logShown = paths.display(dir, log);
     const began = Date.now(); // the record's time: owns() compares it with the process's own start
-    const r = await (opts.start || A.start)({ dir, cmd: x.start, url: x.url, log, shell: gateShell() });
+    const r = await (opts.start || A.start)({ dir, cmd: x.start, url: x.url, log, shell: gateShell(), freeMs: stopped ? 5000 : 0 });
     // A port another program holds is not the app's fault: nothing was started, the step is not failed and no fix
     // round is used (an earlier run's app that could not be confirmed as that app holds its port like this).
     if (!r.ok && /^something already answers at /.test(String(r.reason))) {

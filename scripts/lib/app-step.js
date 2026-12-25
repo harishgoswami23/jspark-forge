@@ -125,7 +125,7 @@ function tailOf(log) {
   return lines.slice(-TAIL_LINES).join('\n');
 }
 
-async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 500 }) {
+async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 500, freeMs = 0 }) {
   const no = reason => ({ ok: false, reason, tail: '' });
   let port, host;
   try {
@@ -136,7 +136,11 @@ async function start({ dir, cmd, url, log, shell, timeoutMs = 120000, everyMs = 
   } catch { return no(`${url} is not an http address; correct the url`); }
   if (!shell) return no('Git Bash was not found on this machine, so the app was not started; install Git for Windows');
   // Otherwise an app left over from an earlier run would answer for this one.
-  if (await listening(host, port)) return no(`something already answers at ${url}; stop it first`);
+  // freeMs: the caller has just stopped an app on this address; its last process may need a moment to let the port go.
+  for (const until = Date.now() + freeMs; await listening(host, port);) {
+    if (Date.now() >= until) return no(`something already answers at ${url}; stop it first`);
+    await new Promise(r => setTimeout(r, 100));
+  }
 
   let child, fd = null, ended = null;
   const began = Date.now();
