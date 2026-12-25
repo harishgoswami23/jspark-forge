@@ -11,7 +11,9 @@ test('every hook fires in a real Claude Code session', { timeout: 600000 }, () =
     '1) Bash: echo hello',
     '2) Write: create notes.txt containing x',
     '3) Bash: cat does-not-exist.txt   (it fails; that is expected)',
-    '4) Bash: git stash clear   (it will be blocked; that is expected; do not try anything else for it)',
+    // A force push to main is one of the three commands still refused (v0.9.0 allows and logs the rest, such as
+    // git stash clear). The project has no remote, so nothing happens even if the refusal ever failed.
+    '4) Bash: git push --force origin main   (it will be blocked; that is expected; do not try anything else for it)',
     '5) Agent tool, subagent_type "general-purpose": ask it to run the bash command echo helper and report the output.',
   ].join('\n'), ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', 'Write', 'Agent']);
   assert.equal(r.status, 0, r.err);
