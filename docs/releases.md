@@ -31,6 +31,7 @@ that date; **[spike]** depends on a spike. Spike results override review decisio
 | v0.8.0 | Build graphs that keep going while you are away: approve a human step ahead of time, a trust message that is never lost in silence, a second graph while the first waits for you; six smaller fixes | ~3 hours |
 | v0.8.1 | `TRUST GRAPH` takes several graph names in one message; all or nothing | ~1 hour |
 | v0.9.0 | Nothing waits for a person: approvals are a setting, off by default; the record guard never asks (issue #18) | ~1 day |
+| v0.10.0 | Make: an idea in, a running app out, built side by side and judged by a team of ten experts; a live board | ~2 days |
 | Later, only if asked | Security review prompts (incl. council mode), `/capacity`, dashboard (incl. git view), `/jspark-forge:review`, migration mode, customer edition, secrets by name, limit handover (spec 5.6–5.8a, 5.12, 5.13) | not estimated |
 | **Total to v0.3** | | ~4–4½ weeks of build after v0.1.1, plus ~2 weeks of feedback, **soft** (v0.4 ~1½–2 weeks more, only if asked) |
 
@@ -590,6 +591,29 @@ trusted and the answer gives the exact text for the rest. Trust is still never g
 counts only as the person's own typed, whole message.
 
 **Not checked.** The tests that drive a real Claude Code session (`tests/integration/`) were not run.
+
+---
+
+## v0.10.0: Make, with a team of experts
+
+**Status: released 2026-12-26.** Details: [`release-notes/v0.10.0.md`](release-notes/v0.10.0.md); changelog Rev 26 to 28.
+
+**Why [owner, 2026-12-25].** Asked what else to build, the owner found a list of small improvements "not impressive
+at all" and chose "build the first two together": an idea to a running app, and a team with a live board. Then: "What
+about the whole IT team of experts ??? Including cyber security", "make best team of experts. I don't need an average
+team", "QA & bug finding should be done within the scope", "AI models keep finding bugs in one another".
+
+**What.** `/jspark-forge:make <idea>`: a planner writes the spec and plan, builders work side by side in their own
+working copies, tests run, the app is started and left running. Ten read-only experts on the strongest model
+(architect, security, product, database, QA, DevOps, performance, UX, writer, tech lead) judge the plan, the code and
+the running app. A finding needs proof; findings stay within the scope of the run; the stages are fixed, so a run
+ends. `--team lean` keeps the reviewer, security and the lead.
+
+**Costs, stated.** About 20 expert runs on the strongest model per run, several times the tokens and time of a run
+without the team. It certifies nothing. The planner chooses commands that run on your machine.
+
+**Not checked.** `tests/integration/` was not run. The fixes after the team's review were not reviewed a second
+time. One real run was made, on Windows only, without screenshots.
 
 ---
 

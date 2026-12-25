@@ -480,7 +480,7 @@ What JSPARK Forge checks, what it guards, and what it can only ask for:
 
 ## Make: from an idea to a running app
 
-**Not released yet:** this is built on the `dev/make` branch and is not in v0.9.0.
+New in v0.10.0.
 
 `/jspark-forge:make <idea>` takes one idea in plain words, in an empty folder or an existing project.
 

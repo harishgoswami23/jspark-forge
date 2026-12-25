@@ -833,7 +833,7 @@ built in v0.4]; a graph that references an undeclared field fails before the run
 
 ### 5.10a Make (idea to running app, built by a team; not released) [owner 2026-12-25]
 
-**Built 2026-12-25** on `dev/make`, on top of build graphs (5.10); not released. Design, the ten points settled after
+**Built 2026-12-25**, on top of build graphs (5.10); released in v0.10.0 (2026-12-26). Design, the ten points settled after
 the builder check, and the risks: [`2026-12-25-make-design.md`](superpowers/specs/2026-12-25-make-design.md).
 
 **What.** `/jspark-forge:make <idea>`, in an empty folder or an existing project, turns one idea into a spec and a
