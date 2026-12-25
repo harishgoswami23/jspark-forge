@@ -3,7 +3,9 @@
 // parse() reads it leniently; validate() lists every problem with its line before any run; order() gives a run order
 // that respects `after:` and the fields steps need from each other. Pure functions: no files, no processes.
 const KINDS = new Set(['agent', 'parallel', 'gate', 'human', 'app']);
-const HELPERS = new Set(['planner', 'reviewer', 'builder', 'checker']);
+// JSPARK Forge's four, then the expert team's ten (design 2026-12-25).
+const HELPERS = new Set(['planner', 'reviewer', 'builder', 'checker', 'architect', 'security', 'product', 'database', 'qa', 'devops', 'performance', 'ux', 'writer', 'lead']);
+const ONE_OF = `(one of: ${[...HELPERS].join(', ')})`;
 const ID = /^[a-z][a-z0-9-]{0,39}$/;
 const FIELD = /^[a-z][a-z0-9_]{0,40}$/;
 const LIST_KEYS = new Set(['needs', 'gives', 'after', 'steps', 'shots']);
@@ -76,9 +78,9 @@ function validate(g, fileName) {
     else byId.set(s.id, s);
     if (!KINDS.has(s.kind)) { err(s.line, `unknown kind "${s.kind}" (agent, parallel, gate, human or app)`); continue; }
     if (s.kind === 'agent') {
-      if (!s.helper) err(s.line, `step "${s.id}" needs "helper:" (planner, reviewer, builder or checker)`);
-      else if (s.helper.includes(':')) err(s.fieldLines.helper || s.line, `helper "${s.helper}" is not supported in v0.4 (planner, reviewer, builder or checker)`);
-      else if (!HELPERS.has(s.helper)) err(s.fieldLines.helper || s.line, `unknown helper "${s.helper}" (planner, reviewer, builder or checker)`);
+      if (!s.helper) err(s.line, `step "${s.id}" needs "helper:" ${ONE_OF}`);
+      else if (s.helper.includes(':')) err(s.fieldLines.helper || s.line, `helper "${s.helper}" is not supported in v0.4 ${ONE_OF}`);
+      else if (!HELPERS.has(s.helper)) err(s.fieldLines.helper || s.line, `unknown helper "${s.helper}" ${ONE_OF}`);
     }
     if (s.fieldLines.model) err(s.fieldLines.model, '"model:" is not supported in v0.4 (each helper runs on its own tier)');
     if (s.kind === 'gate' && !s.run.length) err(s.line, `gate needs at least one "run:" line`);
@@ -122,6 +124,7 @@ function validate(g, fileName) {
     for (const name of s.needs) if (!giver.has(name)) err(s.fieldLines.needs || s.line, `step "${s.id}" needs "${name}", which no earlier step gives`);
   }
   fixTargets(g, byId, err);
+  replaceTargets(g, byId, err);
   if (!errs.length) { const c = cycle(g); if (c) err(byId.get(c[0]).line, `cycle: ${c.join(' -> ')}`); }
   return errs;
 }
@@ -175,6 +178,28 @@ function fixTargets(g, byId, err) {
     if (extra.length) bad(`fix step "${id}" cannot have ${extra.map(k => `"${k}:"`).join(', ')}`);
     if (g.steps.some(p => p.kind === 'parallel' && p.steps.includes(id))) bad(`"${id}" is in a parallel; a fix step stands alone`);
     if (g.steps.some(p => p.after.includes(id))) bad(`"${id}" is named in "after:"; no step can wait for a fix step`);
+  }
+}
+
+// "- replaces: <app step>": the app step that stops the app an earlier app step started, so it must run after it.
+function replaceTargets(g, byId, err) {
+  let d = null;
+  for (const s of g.steps) {
+    if (!s.fieldLines.replaces) continue;
+    const line = s.fieldLines.replaces;
+    if (s.kind !== 'app') { err(line, `"replaces:" belongs to an app step ("${s.id}" is ${s.kind})`); continue; }
+    const id = s.replaces;
+    const bad = message => err(line, `app step "${s.id}": ${message}`);
+    const t = byId.get(id);
+    if (!t) bad(`"replaces:" names a missing step "${id}"`);
+    else if (t === s) bad('"replaces:" cannot name itself');
+    else if (t.kind !== 'app') bad(`"replaces:" must name another app step ("${id}" is ${t.kind})`);
+    else {
+      d = d || deps(g);
+      const before = new Set(d.get(s.id));
+      for (const x of before) for (const y of d.get(x) || []) before.add(y); // a Set also visits what is added while walking
+      if (!before.has(id)) bad(`"replaces: ${id}" needs "${id}" to run first (add it to "after:", directly or through other steps)`);
+    }
   }
 }
 
