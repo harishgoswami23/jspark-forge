@@ -15,8 +15,8 @@ const ago = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60 
 
 function checkNode() {
   const v = process.versions.node;
-  return Number(v.split('.')[0]) >= 18 ? ['ok', `Node.js ${v}`]
-    : ['FIX', `Node.js ${v} is too old; JSPARK Forge needs 18 or newer. Fix: install the current LTS from nodejs.org.`];
+  return Number(v.split('.')[0]) >= 20 ? ['ok', `Node.js ${v}`]
+    : ['FIX', `Node.js ${v} is too old; JSPARK Forge needs 20 or newer. Fix: install the current LTS from nodejs.org.`];
 }
 
 function forgeHooks(hooks) { // [{ event, timeout }] for every hook that runs forge.js

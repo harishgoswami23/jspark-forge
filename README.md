@@ -285,8 +285,8 @@ This is a seatbelt, not a sandbox: a deliberately disguised command can get past
 
 ## Install
 
-Needs Claude Code, git and **Node.js 18 or newer**. If Node.js is missing or too old, JSPARK Forge says so when Claude
-Code starts (*"JSPARK Forge is off: it needs Node.js 18 or newer…"*) instead of failing silently.
+Needs Claude Code, git and **Node.js 20 or newer**. If Node.js is missing or too old, JSPARK Forge says so when Claude
+Code starts (*"JSPARK Forge is off: it needs Node.js 20 or newer…"*) instead of failing silently.
 
 ```
 /plugin install jspark-forge --marketplace harishgoswami23/jspark-forge
@@ -300,7 +300,7 @@ That is the whole install. superpowers comes with it. On first start JSPARK Forg
 - **The code map** (codebase-memory-mcp 0.12.1), as a plugin server. Undo: `- code-map: off` under `## Settings` in
   `rules.md`, or `JSPARK_FORGE_CODE_MAP=off`.
 - **Playwright** (`@playwright/mcp` 0.0.86), as a plugin server, so Claude can check its own screens. It gives Claude
-  tools only in a project with a front end. It needs Node.js 20 or newer and stays off on Node.js 18 and 19. Undo:
+  tools only in a project with a front end. Undo:
   `- playwright: off` under `## Settings` in `rules.md`, or `JSPARK_FORGE_PLAYWRIGHT=off`.
 - **frontend-design and Chrome DevTools**, added once, in the background, from Anthropic's plugin directory. They load
   the next time Claude Code starts. Undo: `/plugin uninstall frontend-design@claude-plugins-official` and

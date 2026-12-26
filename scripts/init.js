@@ -19,8 +19,8 @@ const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } c
 
 // Node
 const major = Number(process.versions.node.split('.')[0]);
-out.push(major >= 18 ? `Node.js ${process.versions.node}: ok`
-  : `Node.js ${process.versions.node}: too old. JSPARK Forge needs 18 or newer; until then its hooks stay off.`);
+out.push(major >= 20 ? `Node.js ${process.versions.node}: ok`
+  : `Node.js ${process.versions.node}: too old. JSPARK Forge needs 20 or newer; until then its hooks stay off.`);
 
 // ---------- --mine / --guest (guest mode, design-v0.1.1 section 2) ----------
 // Only JSPARK Forge's own local files move; tracked files (rules.md, .gitignore) and everything of the user's stay.
