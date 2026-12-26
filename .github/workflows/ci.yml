@@ -27,12 +27,14 @@ concurrency:
 
 jobs:
   unit:
-    name: unit (${{ matrix.os }}, node ${{ matrix.node }})
+    name: unit (${{ matrix.os }}, node ${{ matrix.node }}, copy ${{ matrix.copy }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [18, 22, 24]
+        # DIAGNOSTIC BRANCH ONLY (dev/mac18-stall): six copies of the job that stalls, nothing else. Never merge.
+        os: [macos-latest]
+        node: [18]
+        copy: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -45,7 +47,15 @@ jobs:
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           git config --global init.defaultBranch main
+      - name: watch for stalled hook processes
+        run: nohup bash tests/helpers/stall-watch.sh "$RUNNER_TEMP/stall.log" > /dev/null 2>&1 &
       - run: npm test
+        timeout-minutes: 12
+      - name: what the watcher saw
+        if: always()
+        run: |
+          echo "stalls seen: $(grep -c '^=== STALLED' "$RUNNER_TEMP/stall.log" || true)"
+          cat "$RUNNER_TEMP/stall.log"
 
   validate:
     runs-on: ubuntu-latest
