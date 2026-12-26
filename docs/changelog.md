@@ -276,5 +276,9 @@ be done at the end of our roadmap"; "at least do some research for best in class
 **Why [owner, 2026-12-26]:** asked "Want me to merge pull request #22 and then pull request #23 into main, and release it as v0.10.0?", the owner said "yes, merge both and release v0.10.0". Earlier the same day the owner decided that superpowers stays a dependency.
 
 ### Rev 29: Node.js 20 or newer is required (2026-12-26)
-**What:** the smallest supported Node.js goes from 18 to 20: the check at session start, `/jspark-forge:doctor`, `init`, `package.json` and CI (now Node 20, 22, 24). On Node 18 JSPARK Forge now says it is off, as it did for older versions. Not released yet.
+**What:** the smallest supported Node.js goes from 18 to 20: the check at session start, `/jspark-forge:doctor`, `init`, `package.json` and CI (now Node 20, 22, 24). On Node 18 JSPARK Forge now says it is off, as it did for older versions. Released in v0.10.1.
 **Why [owner, 2026-12-26]:** on macOS with Node 18.20.8 (libuv 1.44.2) Node sometimes never notices that a program it started has ended, and waits for ever. Seen in CI: a hook waiting for a `git` that had already exited (run 51945301130), and two plain test drivers stuck the same way (run 51965140028). Node 22 (libuv 1.51.0) never did it in the same tests. It cannot be fixed in JSPARK Forge's code, and Node 18 has been out of support since April 2025. Asked "require Node 20 or later?", the owner said "yes, require Node 20 and delete the diagnostic branch".
+
+### Rev 30: v0.10.1 released (2026-12-27)
+**What:** Rev 29 (Node.js 20 or newer) released as v0.10.1, with the two fixes merged after v0.10.0: the "still running" check stays inside the hook time limit (second review), and the stale hook-fire test against real Claude Code.
+**Why [owner, 2026-12-26]:** asked "Want me to release these three changes as v0.10.1 once the CI run on main is green, and delete the branch chore/require-node-20?", the owner said "yes, release v0.10.1 and delete the branch".
