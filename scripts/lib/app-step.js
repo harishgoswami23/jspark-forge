@@ -38,14 +38,17 @@ function ended(pid) {
 // PowerShell can take longer than 6 s to start on a busy machine (seen on CI): a wrong "not this app" leaves an app
 // running, so the wait is generous.
 const START_ASK_MS = 20000;
-function startedAt(pid) {
+// The places that only show "running" are reached from hooks, which Claude Code ends after 10 s (hooks/hooks.json):
+// there the wait stays under that limit, and a slow answer reads as "not running" for a minute.
+const SHOW_ASK_MS = 6000;
+function startedAt(pid, askMs = START_ASK_MS) {
   const win = process.platform === 'win32';
   // The full path on Windows: a bare name would be looked for in the project folder first.
   const file = win ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'ps';
   const args = win ? ['-NoProfile', '-NonInteractive', '-Command',
     `[int64]((Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds`]
     : ['-o', 'lstart=', '-p', String(pid)];
-  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: START_ASK_MS, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
+  const r = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: askMs, env: win ? process.env : { ...process.env, LC_ALL: 'C' } });
   const said = String(r.stdout || '').trim();
   const ms = r.status === 0 && said ? (win ? Number(said) : Date.parse(said)) : NaN;
   return Number.isFinite(ms) ? ms : null;
@@ -54,9 +57,9 @@ function startedAt(pid) {
 // Whether the process in a record ({ pid, at }) is still the app: process numbers are used again, so a live number is
 // not enough. `at` is the moment just before the app was started (graph-run app()); records are also written by hand
 // in tests and by older code at the end of the step, so a start up to five minutes before `at` still counts.
-function owns(app) {
+function owns(app, askMs = START_ASK_MS) {
   if (!app || !Number.isFinite(app.at) || !alive(app.pid)) return false;
-  const started = startedAt(app.pid);
+  const started = startedAt(app.pid, askMs);
   return started !== null && started >= app.at - 5 * 60000 && started <= app.at + 30000;
 }
 
@@ -71,7 +74,7 @@ function ownsRecent(app, file, ttlMs = 60000) {
   const now = Date.now();
   const k = kept[key];
   if (k && typeof k.ok === 'boolean' && now - k.t >= 0 && now - k.t < ttlMs) return k.ok;
-  const ok = module.exports.owns(app);
+  const ok = module.exports.owns(app, SHOW_ASK_MS);
   const out = {};
   for (const [id, v] of Object.entries(kept)) if (v && now - v.t < ttlMs) out[id] = v; // old answers are dropped
   out[key] = { ok, t: now };

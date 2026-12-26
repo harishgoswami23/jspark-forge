@@ -178,6 +178,7 @@ async function twoApps(t) {
   const url = `http://127.0.0.1:${port}`;
   let dir = null;
   const started = [];
+  const waits = []; // what each start was told about waiting for a port just let go
   t.after(async () => { // registered before the project's own removal, so it runs first
     for (const pid of started) if (A.alive(pid)) A.stop(pid);
     for (const pid of dir ? serverPids(dir) : []) if (A.alive(pid)) { try { process.kill(pid); } catch { /* gone */ } }
@@ -185,7 +186,7 @@ async function twoApps(t) {
   });
   dir = project(t, TWO(url, `${NODE} server.js ${port}`), { 'server.js': SERVER });
   const app = async id => {
-    const out = await G.app(dir, 'g', id, SID, OPTS);
+    const out = await G.app(dir, 'g', id, SID, Object.assign({ start: o => { waits.push([id, o.freeMs]); return A.start(o); } }, OPTS));
     const a = (st(dir).steps[id] || {}).app;
     if (a) started.push(a.pid);
     return out;
@@ -194,7 +195,7 @@ async function twoApps(t) {
   cli(dir, 'next', 'g');
   assert.match(await app('app'), /Step app passed/);
   const hand = cli(dir, 'next', 'g');
-  return { dir, url, app, hand, first: st(dir).steps.app.app.pid };
+  return { dir, url, app, hand, waits, first: st(dir).steps.app.app.pid };
 }
 
 test('replaces: the first app is stopped, the second answers, replaced is on record', { skip }, async t => {
@@ -208,6 +209,8 @@ test('replaces: the first app is stopped, the second answers, replaced is on rec
   assert.notEqual(s.app.pid, a.first);
   assert.equal(A.alive(a.first), false);
   assert.deepEqual(s.replaced, { step: 'app', pid: a.first });
+  // Second review 2026-12-26: only a start that follows a stop waits for the port.
+  assert.deepEqual(a.waits, [['app', 0], ['app-final', 5000]]);
   const after = await answer(a.url);
   assert.ok(after > 0);
   assert.notEqual(after, before);

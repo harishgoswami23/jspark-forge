@@ -260,6 +260,8 @@ test('ownsRecent keeps the answer in a file for a minute, and sees a process tha
   assert.equal(A.ownsRecent(app, file), true);
   assert.equal(A.ownsRecent(app, file), true);
   assert.equal(asked.mock.callCount(), 1, 'the second answer comes from the file');
+  // Second review 2026-12-26: this is reached from hooks that are ended after 10 s, so the wait must stay under that.
+  assert.ok(asked.mock.calls[0].arguments[1] < 10000, `asked with a wait of ${asked.mock.calls[0].arguments[1]} ms`);
   assert.equal(A.ownsRecent(app, file, 0), true);
   assert.equal(asked.mock.callCount(), 2, 'an answer older than the limit is asked again');
   assert.equal(A.ownsRecent({ pid: 2147483646, at: Date.now() }, file), false, 'a process that is gone');
