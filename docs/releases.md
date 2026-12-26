@@ -32,6 +32,7 @@ that date; **[spike]** depends on a spike. Spike results override review decisio
 | v0.8.1 | `TRUST GRAPH` takes several graph names in one message; all or nothing | ~1 hour |
 | v0.9.0 | Nothing waits for a person: approvals are a setting, off by default; the record guard never asks (issue #18) | ~1 day |
 | v0.10.0 | Make: an idea in, a running app out, built side by side and judged by a team of ten experts; a live board | ~2 days |
+| v0.10.1 | Node.js 20 or newer is required (Node.js 18 stalls on macOS); two fixes after v0.10.0 | ~1 day |
 | Later, only if asked | Security review prompts (incl. council mode), `/capacity`, dashboard (incl. git view), `/jspark-forge:review`, migration mode, customer edition, secrets by name, limit handover (spec 5.6–5.8a, 5.12, 5.13) | not estimated |
 | **Total to v0.3** | | ~4–4½ weeks of build after v0.1.1, plus ~2 weeks of feedback, **soft** (v0.4 ~1½–2 weeks more, only if asked) |
 
@@ -614,6 +615,24 @@ without the team. It certifies nothing. The planner chooses commands that run on
 
 **Not checked.** `tests/integration/` was not run. The fixes after the team's review were not reviewed a second
 time. One real run was made, on Windows only, without screenshots.
+
+---
+
+## v0.10.1: Node.js 20 or newer
+
+**Status: released 2026-12-27.** Details: [`release-notes/v0.10.1.md`](release-notes/v0.10.1.md); changelog Rev 29 and 30.
+
+**Why [owner, 2026-12-26].** The macOS job on Node.js 18 kept stalling in CI. The owner said "go on and investigate
+the macOS Node 18 stall", and then "yes, require Node 20 and delete the diagnostic branch".
+
+**What.** Node.js 20 or newer is required; on 18 and 19 JSPARK Forge says it is off. The "still running" check stays
+inside the hook time limit; an earlier app is recorded as stopped only once it is gone; one stale test against real
+Claude Code corrected.
+
+**Costs, stated.** Anyone still on Node.js 18 or 19 loses JSPARK Forge until they update Node.js.
+
+**Not checked.** Where inside Node.js 18 the wait happens. Node.js 20 itself has been out of support since April
+2026; it passed the whole suite on all three systems.
 
 ---
 
