@@ -14,7 +14,7 @@ test and run commands) or "--mine" (the repo is the user's own):
 
 Otherwise:
 1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/init.js"`.
-   If `node` is not found, reply: "JSPARK Forge needs Node.js 18 or newer. Install it from nodejs.org, then run
+   If `node` is not found, reply: "JSPARK Forge needs Node.js 20 or newer. Install it from nodejs.org, then run
    /jspark-forge:init again. Until then its hooks stay off and nothing is protected." Stop.
 2. Show the lines it printed, as a short list.
 3. If it printed "Status line: wrapped by JSPARK Forge", you are done.

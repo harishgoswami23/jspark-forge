@@ -5,7 +5,7 @@
   "description": "JSPARK Forge: resume after a crash, logout or limit. Rules enforced by hooks.",
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "node --require ./tests/helpers/isolate.js --test",

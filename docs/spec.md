@@ -1100,7 +1100,7 @@ v0.5]:
   Added the same way.
 - **Playwright MCP**: Claude opens the running app, takes screenshots and clicks through flows, so it checks its own
   UI instead of guessing from code. Ships with the plugin as a server (`@playwright/mcp`, pinned: 0.0.86 in v0.5.0),
-  installed once with `npm` like the code map engine (5.4). Needs Node 20 or newer (off on Node 18 and 19); serves
+  installed once with `npm` like the code map engine (5.4). Needs Node 20 or newer, as JSPARK Forge itself does since 2026-12-26; serves
   tools only in a project with a front end.
 - **shadcn/ui and its MCP server** (React / Next.js): accessible components copied into the project. Stays a manual
   step, as a one-time tip in the user's own React projects: it is per project and writes the project's config, which
@@ -1175,7 +1175,7 @@ strength of model does each job without the user choosing every time. Built with
   Undo: `/plugin` → Marketplaces → jspark-forge. `JSPARK_FORGE_AUTO_SETUP=off` stops the automatic switch-on.
 - `/jspark-forge:doctor` reports auto-update, the code map, Playwright and the two companions, each ok or FIX with
   the fix [updated 2026-11-20: v0.5].
-- Runtime: **Node ≥ 18**, exec-form hooks (no shell quoting, same on Git Bash and PowerShell) (Q3). The Playwright
+- Runtime: **Node ≥ 20** (18 until 2026-12-26, changelog Rev 29), exec-form hooks (no shell quoting, same on Git Bash and PowerShell) (Q3). The Playwright
   server needs Node ≥ 20 [updated 2026-11-20: v0.5].
 - Project files under `<project>/.jspark-forge/`; machine files under `~/.claude/jspark-forge/`; guest-mode state
   under `~/.claude/jspark-forge/guests/<repo-hash>/` (nothing written in a guest repo, 5.2b).

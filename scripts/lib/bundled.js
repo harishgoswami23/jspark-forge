@@ -27,7 +27,7 @@ function mode(name, projectDir, nodeMajor) {
     let front = false;
     try { front = require('./uitip').hasFrontEnd(projectDir); } catch { /* none */ }
     if (!front) return 'no-frontend';
-    // @playwright/mcp declares engines node >= 20 (review S10); JSPARK Forge itself still supports 18.
+    // @playwright/mcp declares engines node >= 20 (review S10); JSPARK Forge itself needs 20 too since 2026-12-26; kept as a second guard.
     const major = Number(nodeMajor !== undefined ? nodeMajor : (process.env.JSPARK_FORGE_NODE_MAJOR || process.versions.node.split('.')[0]));
     if (major < 20) return 'node-too-old';
   }

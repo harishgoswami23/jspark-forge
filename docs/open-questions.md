@@ -4,7 +4,7 @@ Most important first. Each has a recommendation; a "yes" to the recommendation i
 decided by the owner on 2026-11-03 (external review); numbering is unchanged.
 
 **Status after v0.4.0 (2026-11-20), checked against the code.** The builds settled most of these:
-- **Built as recommended:** Q3 (Node.js 18 or newer required, checked by `/jspark-forge:doctor`), Q4 (the handoff
+- **Built as recommended:** Q3 (Node.js 18 or newer required, raised to 20 on 2026-12-26, checked by `/jspark-forge:doctor`), Q4 (the handoff
   is not committed: `.jspark-forge/.gitignore` keeps only `rules.md`, `launch.md` and `decisions.md`), Q6 (`CONFIRM`
   then Claude Code's yes/no prompt), Q15 and Q16 (guest state outside the repo, removed after 30 days unused), Q17
   (package runners such as `npx` and `uvx` are quarantined in a guest repo), Q19 (plain Markdown headings with a few
