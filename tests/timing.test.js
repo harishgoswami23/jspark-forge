@@ -5,12 +5,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { cost, fastEnough, say } = require('./helpers/timing');
 
-const burn = ms => { const end = Date.now() + ms; let x = 0; while (Date.now() < end) x += Math.sqrt(x + 1); return x; };
+// Burns until this process has USED ms of processor time, not until the clock says so: on a busy runner 400 ms on the
+// clock gave only 179 ms of processor time and the test failed (CI, macOS, Node 24, 2026-12-27).
+const burn = ms => { const c0 = process.cpuUsage(); let x = 0; while ((process.cpuUsage(c0).user + process.cpuUsage(c0).system) / 1000 < ms) x += Math.sqrt(x + 1); return x; };
 const idle = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); // the clock moves, the processor rests
 
 test('work that uses the processor for longer than the limit is too slow', () => {
   const m = cost(() => burn(400));
-  assert.ok(m.wall >= 390 && m.cpu >= 200, say(m));
+  assert.ok(m.wall >= 300 && m.cpu >= 390, say(m)); // helper threads also count as processor time, so the clock can be a little under
   assert.equal(fastEnough(m, 150), false, say(m));
 });
 
